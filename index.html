@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="klar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Training">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#f4f5f7">
+<title>Training</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<script>
+  // Design vor dem ersten Zeichnen setzen, damit nichts flackert
+  (function () {
+    try {
+      var e = JSON.parse(localStorage.getItem('training.einstellungen') || '{}');
+      if (['klar', 'neon', 'kontrast', 'natur'].indexOf(e.design) >= 0) {
+        document.documentElement.setAttribute('data-theme', e.design);
+      }
+    } catch (err) {}
+  })();
+</script>
+</head>
+<body>
+
+<header class="kopf">
+  <h1 id="titel">Eintragen</h1>
+</header>
+
+<div id="warnung" class="warnung" role="alert" hidden>
+  <p id="warnung-text"></p>
+  <button type="button" id="warnung-zu" class="knopf-klein">Ausblenden</button>
+</div>
+
+<main>
+
+  <!-- EINTRAGEN -->
+  <section id="tab-eintragen" class="tab aktiv" aria-labelledby="titel">
+    <div class="segment" role="tablist">
+      <button type="button" class="segment-knopf aktiv" data-art="kraft" role="tab" aria-selected="true">Kraft</button>
+      <button type="button" class="segment-knopf" data-art="lauf" role="tab" aria-selected="false">Laufen</button>
+    </div>
+
+    <form id="form-kraft" class="karte formular" novalidate autocomplete="off">
+      <label class="feld">
+        <span>Datum</span>
+        <input type="date" name="datum" required>
+      </label>
+      <label class="feld">
+        <span>Übung</span>
+        <input type="text" name="uebung" list="uebungen-liste" placeholder="z. B. Kniebeuge" autocapitalize="sentences" autocorrect="off" spellcheck="false" maxlength="60" required>
+      </label>
+      <datalist id="uebungen-liste"></datalist>
+      <div id="uebung-chips" class="chips"></div>
+      <select id="uebung-alle" class="uebung-alle" aria-label="Aus allen Übungen wählen" hidden></select>
+      <p id="uebung-zuletzt" class="hinweis-klein" hidden></p>
+      <div class="reihe3">
+        <label class="feld">
+          <span>Sätze</span>
+          <input type="text" name="saetze" inputmode="numeric" pattern="[0-9]*" placeholder="0" required>
+        </label>
+        <label class="feld">
+          <span>Wdh. pro Satz</span>
+          <input type="text" name="wdh" inputmode="numeric" pattern="[0-9]*" placeholder="0" required>
+        </label>
+        <label class="feld">
+          <span>Gewicht kg</span>
+          <input type="text" name="gewicht" inputmode="decimal" placeholder="0" required>
+        </label>
+      </div>
+      <details id="satz-details" class="satz-details" hidden>
+        <summary>
+          <span id="satz-summary">Sätze einzeln anpassen</span>
+          <svg class="pfeil" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </summary>
+        <p class="hinweis-klein">Pro Satz Wiederholungen und Gewicht ändern. Was du hier nicht änderst, folgt den Werten oben.</p>
+        <div id="satz-liste" class="satz-liste"></div>
+        <button type="button" id="satz-zuruecksetzen" class="knopf-zweit klein" hidden>Alle Sätze wie oben</button>
+      </details>
+      <div class="kraft-vorschau">
+        <strong id="kraft-satz">Sätze, Wiederholungen und Gewicht eingeben</strong>
+        <span id="kraft-volumen" class="zahl"></span>
+      </div>
+      <p class="fehler" data-fehler-fuer="kraft" hidden></p>
+      <button type="submit" class="knopf-haupt">Speichern</button>
+    </form>
+
+    <form id="form-lauf" class="karte formular" novalidate autocomplete="off" hidden>
+      <label class="feld">
+        <span>Datum</span>
+        <input type="date" name="datum" required>
+      </label>
+      <div class="reihe2">
+        <label class="feld">
+          <span>Distanz km</span>
+          <input type="text" name="km" inputmode="decimal" placeholder="0,0" required>
+        </label>
+        <label class="feld">
+          <span>Dauer min</span>
+          <input type="text" name="minuten" inputmode="decimal" placeholder="0" required>
+        </label>
+      </div>
+      <div class="pace-anzeige">
+        <span>Pace</span>
+        <strong id="pace-live" class="zahl">–</strong>
+      </div>
+      <p class="fehler" data-fehler-fuer="lauf" hidden></p>
+      <button type="submit" class="knopf-haupt">Speichern</button>
+    </form>
+
+    <h2 class="abschnitt">Letzte Einträge</h2>
+    <ul id="liste" class="liste"></ul>
+    <button type="button" id="mehr" class="knopf-zweit" hidden>Mehr anzeigen</button>
+  </section>
+
+  <!-- VERLAUF -->
+  <section id="tab-verlauf" class="tab" hidden>
+    <div id="zeitraum" class="segment zeitraum" role="group" aria-label="Zeitraum"></div>
+
+    <div class="karte">
+      <div class="karte-kopf">
+        <h2>Kraft im Überblick</h2>
+      </div>
+      <p class="hinweis-klein ueberblick-info">Letzter Stand je Übung und Veränderung seit Beginn des Zeitraums. Antippen für Details.</p>
+      <ul id="uebersicht" class="uebersicht"></ul>
+    </div>
+
+    <div class="karte" id="karte-uebung">
+      <div class="karte-kopf">
+        <h2>Übung im Detail</h2>
+      </div>
+      <label class="feld">
+        <span>Übung</span>
+        <select id="uebung-wahl"></select>
+      </label>
+      <div id="kennzahl-wahl" class="segment kennzahl" role="group" aria-label="Kennzahl"></div>
+      <p id="kennzahl-info" class="hinweis-klein"></p>
+      <div id="chart-kraft" class="chart"></div>
+      <h3 class="unterkopf">Fortschritt</h3>
+      <div id="fortschritt" class="fortschritt"></div>
+    </div>
+
+    <div class="karte">
+      <div class="karte-kopf">
+        <h2>Pace</h2>
+        <span class="hinweis-klein">min/km, niedriger ist schneller</span>
+      </div>
+      <div id="chart-pace" class="chart"></div>
+    </div>
+    <div class="karte">
+      <div class="karte-kopf">
+        <h2>Distanz</h2>
+        <span class="hinweis-klein">km pro Tag</span>
+      </div>
+      <div id="chart-distanz" class="chart"></div>
+      <p id="lauf-vergleich" class="hinweis-klein"></p>
+    </div>
+  </section>
+
+  <!-- WOCHE -->
+  <section id="tab-woche" class="tab" hidden>
+    <div class="woche-nav">
+      <button type="button" id="woche-zurueck" class="knopf-icon" aria-label="Vorige Woche">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <div class="woche-titel">
+        <strong id="woche-kw"></strong>
+        <span id="woche-spanne"></span>
+      </div>
+      <button type="button" id="woche-vor" class="knopf-icon" aria-label="Nächste Woche">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+    </div>
+    <button type="button" id="woche-heute" class="knopf-zweit klein" hidden>Zur aktuellen Woche</button>
+
+    <div id="woche-tage" class="woche-tage karte"></div>
+    <div class="legende">
+      <span><i class="mk mk-kraft"></i>Kraft</span>
+      <span><i class="mk mk-lauf"></i>Laufen</span>
+    </div>
+
+    <div class="summen">
+      <div class="summe karte"><span>Kraft-Einheiten</span><strong id="s-kraft" class="zahl">0</strong></div>
+      <div class="summe karte"><span>Läufe</span><strong id="s-laeufe" class="zahl">0</strong></div>
+      <div class="summe karte"><span>Kilometer</span><strong id="s-km" class="zahl">0</strong></div>
+      <div class="summe karte"><span>Volumen kg</span><strong id="s-volumen" class="zahl">0</strong></div>
+    </div>
+
+    <h2 class="abschnitt">Einträge dieser Woche</h2>
+    <ul id="woche-liste" class="liste"></ul>
+  </section>
+
+  <!-- EINSTELLUNGEN -->
+  <section id="tab-einstellungen" class="tab" hidden>
+    <h2 class="abschnitt">Design</h2>
+    <div id="designs" class="designs"></div>
+
+    <h2 class="abschnitt">Speicherort</h2>
+    <div class="karte text">
+      <p id="speicherort">Nur auf diesem Gerät (Browser-Speicher).</p>
+    </div>
+
+    <h2 class="abschnitt">Datensicherung</h2>
+    <div class="karte text">
+      <p id="bestand" class="bestand"></p>
+      <p id="letzte-sicherung" class="hinweis-klein"></p>
+      <p><strong>Getrennte Speicher:</strong> Safari und die App auf dem Home-Bildschirm speichern getrennt. Daten aus Safari sind in der App zunächst nicht vorhanden. Übertragen: in Safari exportieren und kopieren, in der App einfügen und importieren.</p>
+      <p><strong>Regelmäßig sichern:</strong> Safari kann Website-Daten löschen, wenn die Seite länger nicht genutzt wird. Sichere deshalb etwa einmal pro Woche, zum Beispiel in die Notizen-App.</p>
+    </div>
+
+    <div class="karte">
+      <div class="karte-kopf"><h2>Export</h2></div>
+      <button type="button" id="export-start" class="knopf-haupt">Daten als Text erzeugen</button>
+      <div id="export-bereich" hidden>
+        <textarea id="export-text" class="textfeld" readonly rows="5" aria-label="Exportierte Daten"></textarea>
+        <div class="reihe2">
+          <button type="button" id="export-kopieren" class="knopf-zweit">Kopieren</button>
+          <button type="button" id="export-teilen" class="knopf-zweit" hidden>Teilen</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="karte">
+      <div class="karte-kopf"><h2>Import</h2></div>
+      <textarea id="import-text" class="textfeld" rows="5" placeholder="Exportierten Text hier einfügen" aria-label="Daten zum Import" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+      <button type="button" id="import-einfuegen" class="knopf-zweit" hidden>Aus Zwischenablage einfügen</button>
+      <div class="reihe2">
+        <button type="button" id="import-zusammen" class="knopf-haupt">Zusammenführen</button>
+        <button type="button" id="import-ersetzen" class="knopf-zweit">Ersetzen</button>
+      </div>
+      <p class="hinweis-klein">Zusammenführen ergänzt fehlende Einträge. Ersetzen löscht vorher alle vorhandenen.</p>
+      <p id="import-ergebnis" class="ergebnis" hidden></p>
+    </div>
+
+    <h2 class="abschnitt">Gefahrenbereich</h2>
+    <div class="karte">
+      <button type="button" id="alles-loeschen" class="knopf-gefahr">Alles löschen</button>
+      <p class="hinweis-klein">Löscht alle Einträge auf diesem Gerät. Das Design bleibt erhalten.</p>
+    </div>
+
+    <p class="fuss">Training · Version 1 · Alle Daten bleiben auf diesem Gerät.</p>
+  </section>
+
+</main>
+
+<nav class="tabbar" aria-label="Bereiche">
+  <button type="button" class="tab-knopf aktiv" data-tab="eintragen" aria-current="page">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+    <span>Eintragen</span>
+  </button>
+  <button type="button" class="tab-knopf" data-tab="verlauf">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16"/><path d="M7 15l4-4 3 3 5-6"/></svg>
+    <span>Verlauf</span>
+  </button>
+  <button type="button" class="tab-knopf" data-tab="woche">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+    <span>Woche</span>
+  </button>
+  <button type="button" class="tab-knopf" data-tab="einstellungen">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+    <span>Einstellungen</span>
+  </button>
+</nav>
+
+<div id="dialog" class="dialog" hidden>
+  <div class="dialog-box karte" role="alertdialog" aria-modal="true" aria-labelledby="dialog-text">
+    <p id="dialog-text"></p>
+    <div class="reihe2">
+      <button type="button" id="dialog-nein" class="knopf-zweit">Abbrechen</button>
+      <button type="button" id="dialog-ja" class="knopf-gefahr">OK</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
