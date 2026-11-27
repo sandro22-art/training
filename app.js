@@ -13,13 +13,11 @@
 
   var DESIGNS = [
     { id: 'klar',     name: 'Klar',     text: 'Hell und clean',        farbe: '#f4f5f7' },
-    { id: 'neon',     name: 'Neon',     text: 'Dunkel mit Leuchtakzent', farbe: '#07080c' },
-    { id: 'kontrast', name: 'Kontrast', text: 'Kontrastreich, kantig',  farbe: '#ffffff' },
     { id: 'natur',    name: 'Natur',    text: 'Warm und natürlich',     farbe: '#f3ece0' }
   ];
 
   var TAGE = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
-  var TITEL = { eintragen: 'Eintragen', verlauf: 'Verlauf', woche: 'Woche', einstellungen: 'Einstellungen' };
+  var TITEL = { eintragen: 'Eintragen', verlauf: 'Verlauf', woche: 'Woche', coach: 'Coach', einstellungen: 'Einstellungen', sitzung: 'Training läuft' };
   var LISTE_SCHRITT = 30;
 
   var ICON_LOESCHEN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
@@ -56,6 +54,9 @@
   }
 
   function pad(n) { return (n < 10 ? '0' : '') + n; }
+
+  // Neue Namen beginnen groß ("klimmzüge" wird "Klimmzüge")
+  function grossAnfang(s) { return s ? s.charAt(0).toLocaleUpperCase('de-DE') + s.slice(1) : s; }
 
   function neueId(praefix) {
     return praefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -170,6 +171,10 @@
     d.laeufe.sort(f);
   }
 
+  function gueltigesTraining(t) {
+    return typeof t === 'string' && t.trim().length > 0;
+  }
+
   function gueltigerSatz(s) {
     return !!s && typeof s === 'object' &&
       Number.isInteger(s.wdh) && s.wdh >= 1 && s.wdh < 10000 &&
@@ -208,11 +213,13 @@
       if (!ok) { verworfen++; return; }
       var id = typeof k.id === 'string' && k.id && !ids[k.id] ? k.id : neueId('k_');
       ids[id] = true;
-      ergebnis.kraft.push({
+      var neuK = {
         id: id, datum: k.datum, uebung: k.uebung.trim().slice(0, 60),
         saetze: saetze,
         erstellt: typeof k.erstellt === 'number' ? k.erstellt : Date.now()
-      });
+      };
+      if (gueltigesTraining(k.training)) neuK.training = k.training.trim().slice(0, 40);
+      ergebnis.kraft.push(neuK);
     });
 
     (laeufeIn || []).forEach(function (l) {
@@ -223,10 +230,13 @@
       if (!ok) { verworfen++; return; }
       var id = typeof l.id === 'string' && l.id && !ids[l.id] ? l.id : neueId('l_');
       ids[id] = true;
-      ergebnis.laeufe.push({
+      var neuL = {
         id: id, datum: l.datum, km: l.km, minuten: l.minuten,
         erstellt: typeof l.erstellt === 'number' ? l.erstellt : Date.now()
-      });
+      };
+      if (gueltigesTraining(l.training)) neuL.training = l.training.trim().slice(0, 40);
+      if (typeof l.strava === 'string' && /^\d{1,30}$/.test(l.strava)) neuL.strava = l.strava;
+      ergebnis.laeufe.push(neuL);
     });
 
     sortieren(ergebnis);
@@ -240,6 +250,7 @@
       var e = JSON.parse(localStorage.getItem(KEY_EINST) || '{}');
       if (DESIGNS.some(function (d) { return d.id === e.design; })) einst.design = e.design;
       if (typeof e.letzteSicherung === 'number') einst.letzteSicherung = e.letzteSicherung;
+      if (e.vorlesen === true) einst.vorlesen = true;
       var s = JSON.parse(localStorage.getItem(KEY_SERVER) || '{}');
       server.bekannt = s.bekannt === true;
       server.stand = typeof s.stand === 'number' ? s.stand : 0;
@@ -288,11 +299,145 @@
 
   // Alle Datenänderungen laufen hierüber
   function aendern(fn) {
+    var alt = daten;
     daten = anwenden(daten, fn);
-    var ok = schreiben();
     allesZeichnen();
+    if (cloud.aktiv) {
+      cloudSchreiben(alt, daten);
+      return true;
+    }
+    var ok = schreiben();
     serverAenderung(fn);
     return ok;
+  }
+
+  /* ==========================================================
+     Claude-Account (Artifact mit Datenbank)
+     Läuft die App als Seite in Claude, liegen alle Einträge in der
+     Datenbank des Artifacts: ein Dokument pro Eintrag in den
+     Sammlungen "kraft" und "laeufe". Alle Geräte sehen Änderungen
+     sofort, und Claude kann Einträge direkt hinzufügen.
+     ========================================================== */
+
+  var IM_CLAUDE = !!(window.claude && typeof window.claude.use === 'function');
+  var ARTEN = ['kraft', 'laeufe'];
+  var cloud = {
+    db: null, aktiv: false, bereit: false, timer: null,
+    docs: { kraft: {}, laeufe: {} },
+    geladen: { kraft: false, laeufe: false },
+    kette: Promise.resolve(), offen: 0
+  };
+
+  function syncHinweis(text) {
+    var el = $('#sync-hinweis');
+    el.textContent = text || '';
+    el.hidden = !text;
+  }
+
+  // Jede Person hat einen eigenen, privaten Bereich: data/users/<id>/...
+  //   Einträge:  data/users/<id>/tagebuch/kraft/<eintrag>, .../tagebuch/laeufe/<eintrag>
+  //   Coach:     data/users/<id>/ziel, data/users/<id>/plan
+  function ablage(art) { return cloud.db.doc(cloud.basis + '/tagebuch').collection(art); }
+  function coachDoc(feld) { return cloud.db.doc(cloud.basis + '/' + feld); }
+
+  function cloudStart(db, uid) {
+    cloud.db = db;
+    cloud.basis = 'data/users/' + uid;
+    cloud.aktiv = true;
+    // Nur der Stand aus dem Konto zählt: alte Reste aus dem Browser-Speicher
+    // dürfen nicht mit hochgeladen werden, falls vor dem Laden gespeichert wird.
+    daten = leer();
+    coach.ziel = null;
+    coach.plan = null;
+    allesZeichnen();
+    syncHinweis('Lade deine Einträge …');
+    cloud.timer = setTimeout(function () {
+      syncHinweis('Deine Einträge sind gerade nicht erreichbar. Prüfe die Internetverbindung, die App lädt automatisch nach.');
+    }, 10000);
+    ARTEN.forEach(function (art) {
+      coachAbonnieren(db, art);
+      ablage(art).onSnapshot(function (snap) {
+        var m = {};
+        snap.docs.forEach(function (d) { if (d.exists) m[d.id] = d.data(); });
+        cloud.docs[art] = m;
+        if (!snap.metadata.fromCache) cloud.geladen[art] = true;
+        cloudUebernehmen();
+      }, function () {
+        syncHinweis('Die Verbindung zu deinem Claude-Account ist abgebrochen. Bitte die App neu öffnen.');
+      });
+    });
+    stravaAbonnieren();
+    statusZeichnen();
+  }
+
+  // Datenbank-Stand in die App übernehmen
+  function cloudUebernehmen() {
+    var roh = { kraft: [], laeufe: [] };
+    ARTEN.forEach(function (art) {
+      Object.keys(cloud.docs[art]).forEach(function (id) {
+        var e = JSON.parse(JSON.stringify(cloud.docs[art][id]));
+        e.id = id;
+        roh[art].push(e);
+      });
+    });
+    daten = normalisieren(roh).daten;
+    if (!cloud.bereit && cloud.geladen.kraft && cloud.geladen.laeufe) {
+      cloud.bereit = true;
+      clearTimeout(cloud.timer);
+      syncHinweis('');
+      // Erst wenn alle Einträge da sind, neue Strava-Läufe prüfen (keine Doppelten)
+      setTimeout(function () { stravaAutoPruefen(); }, 0);
+    }
+    allesZeichnen();
+  }
+
+  function cloudKoerper(e) {
+    var k = JSON.parse(JSON.stringify(e));
+    delete k.id;
+    return k;
+  }
+
+  // Nur geänderte Einträge schreiben bzw. löschen
+  function cloudSchreiben(alt, neu) {
+    ARTEN.forEach(function (art) {
+      var a = {}, n = {};
+      alt[art].forEach(function (e) { a[e.id] = e; });
+      neu[art].forEach(function (e) { n[e.id] = e; });
+      Object.keys(n).forEach(function (id) {
+        if (!a[id] || JSON.stringify(a[id]) !== JSON.stringify(n[id])) {
+          cloudAuftrag(function () { return ablage(art).doc(id).set(cloudKoerper(n[id])); });
+        }
+      });
+      Object.keys(a).forEach(function (id) {
+        if (!n[id]) cloudAuftrag(function () { return ablage(art).doc(id).delete(); });
+      });
+    });
+  }
+
+  // Schreibvorgänge nacheinander, mit Wiederholung bei kurzen Störungen
+  function cloudAuftrag(f) {
+    cloud.offen++;
+    var versuch = function (n) {
+      return f().catch(function (e) {
+        var code = e && e.code;
+        if ((code === 'unavailable' || code === 'resource_exhausted') && n < 4) {
+          return new Promise(function (r) { setTimeout(r, 600 * (n + 1) + Math.random() * 400); })
+            .then(function () { return versuch(n + 1); });
+        }
+        throw e;
+      });
+    };
+    cloud.kette = cloud.kette.then(function () { return versuch(0); }).then(function () {
+      cloud.offen--;
+    }, function (e) {
+      cloud.offen--;
+      var code = e && e.code;
+      warnung(code === 'quota_exceeded'
+        ? 'Der Speicher ist voll. Bitte alte Einträge löschen.'
+        : code === 'invalid_argument'
+          ? 'Speichern ist für dich in dieser App nicht freigegeben. Bitte die Person, die dir die App geteilt hat, dich als Bearbeiter einzuladen.'
+          : 'Ein Eintrag konnte nicht gespeichert werden. Bitte Internetverbindung prüfen und erneut versuchen.');
+    });
   }
 
   /* ==========================================================
@@ -438,7 +583,9 @@
     var el = $('#speicherort');
     if (!el) return;
     var t;
-    if (!server.bekannt) t = 'Nur auf diesem Gerät (Browser-Speicher).';
+    if (cloud.aktiv) t = 'Claude-Account: Deine Einträge liegen privat in deinem eigenen Bereich der App und sind auf allen deinen Geräten gleich. Andere, mit denen die App geteilt ist, sehen sie nicht.';
+    else if (IM_CLAUDE) t = 'Der Claude-Account ist hier nicht erreichbar. Einträge werden nur in diesem Browser gespeichert.';
+    else if (!server.bekannt) t = 'Nur auf diesem Gerät (Browser-Speicher).';
     else if (server.offen) t = 'Mac-Datei: Änderungen noch nicht übertragen. Wird automatisch nachgeholt, sobald der Server läuft.';
     else if (!server.erreichbar) t = 'Mac-Datei: Server gerade nicht erreichbar. Die App nutzt solange den Gerätespeicher.';
     else t = 'Mac-Datei: Alle Einträge liegen in einer Datei auf diesem Mac, mit täglicher automatischer Sicherung. Einträge können auch per Befehl hinzukommen, die App übernimmt sie nach wenigen Sekunden.';
@@ -512,16 +659,23 @@
       if (aktiv) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
     $('#titel').textContent = TITEL[tab];
+    sitzungTick();
     window.scrollTo(0, 0);
     allesZeichnen();
   }
 
   function allesZeichnen() {
     zeichneVorschlaege();
-    if (ansicht.tab === 'eintragen') zeichneListe();
+    if (ansicht.tab === 'eintragen') {
+      zeichneTraining('kraft');
+      zeichneTraining('lauf');
+      zeichneListe();
+      zeichneStrava();
+    }
     if (ansicht.tab === 'verlauf') zeichneVerlauf();
     if (ansicht.tab === 'woche') zeichneWoche();
     if (ansicht.tab === 'einstellungen') zeichneEinstellungen();
+    if (ansicht.tab === 'coach') zeichneCoach();
   }
 
   /* ==========================================================
@@ -530,13 +684,14 @@
 
   function setzeArt(art) {
     ansicht.art = art;
-    $$('.segment-knopf').forEach(function (b) {
+    $$('.segment-knopf[data-art]').forEach(function (b) {
       var aktiv = b.dataset.art === art;
       b.classList.toggle('aktiv', aktiv);
       b.setAttribute('aria-selected', aktiv ? 'true' : 'false');
     });
     $('#form-kraft').hidden = art !== 'kraft';
     $('#form-lauf').hidden = art !== 'lauf';
+    $('#strava-karte').hidden = art !== 'lauf' || !IM_CLAUDE;
   }
 
   function zeigeFehler(art, text, felder) {
@@ -683,7 +838,7 @@
     ev.preventDefault();
     var f = ev.target.elements;
     var datum = f.datum.value;
-    var name = f.uebung.value.trim().replace(/\s+/g, ' ');
+    var name = grossAnfang(f.uebung.value.trim().replace(/\s+/g, ' '));
     var falsch = [], texte = [];
     if (!istDatum(datum)) { falsch.push('datum'); texte.push('Datum'); }
     if (!name) { falsch.push('uebung'); texte.push('Übung'); }
@@ -715,8 +870,11 @@
     var vorhanden = uebungen().filter(function (u) { return u.schluessel === uebungsSchluessel(name); })[0];
     if (vorhanden) name = vorhanden.name;
     f.uebung.value = name;
+    var training = trainingAusFeld('kraft');
     var ok = aendern(function (d) {
-      d.kraft.push({ id: neueId('k_'), datum: datum, uebung: name, saetze: saetze, erstellt: Date.now() });
+      var e = { id: neueId('k_'), datum: datum, uebung: name, saetze: saetze, erstellt: Date.now() };
+      if (training) e.training = training;
+      d.kraft.push(e);
     });
     toast(ok ? 'Gespeichert' : 'Nur vorläufig gespeichert');
   }
@@ -738,13 +896,186 @@
       return;
     }
     zeigeFehler('lauf', '');
+    var training = trainingAusFeld('lauf');
     var ok = aendern(function (d) {
-      d.laeufe.push({ id: neueId('l_'), datum: datum, km: Math.round(km * 1000) / 1000, minuten: Math.round(min * 1000) / 1000, erstellt: Date.now() });
+      var e = { id: neueId('l_'), datum: datum, km: Math.round(km * 1000) / 1000, minuten: Math.round(min * 1000) / 1000, erstellt: Date.now() };
+      if (training) e.training = training;
+      d.laeufe.push(e);
     });
     f.km.value = '';
     f.minuten.value = '';
     aktualisierePace();
     toast(ok ? 'Gespeichert' : 'Nur vorläufig gespeichert');
+  }
+
+  /* ---------- Trainingsname und Vergleich mit dem letzten Mal ---------- */
+
+  var TRAINING_VORSCHLAEGE = {
+    kraft: ['Ganzkörper', 'Oberkörper', 'Unterkörper', 'Push', 'Pull', 'Legs'],
+    lauf: ['Locker', 'Intervall', 'Tempo', 'Lang']
+  };
+  // true, sobald der Name für das gewählte Datum von Hand gesetzt wurde
+  var trainingManuell = { kraft: false, lauf: false };
+  var vergleichVorlagen = {};
+
+  function formVon(art) { return art === 'kraft' ? $('#form-kraft') : $('#form-lauf'); }
+  function eintraegeVon(art) { return art === 'kraft' ? daten.kraft : daten.laeufe; }
+  function trSchluessel(t) { return (t || '').trim().toLocaleLowerCase('de-DE'); }
+
+  // Bisher benutzte Namen (zuletzt benutzte zuerst), danach die Vorschläge
+  function trainingsNamen(art) {
+    var gesehen = {}, liste = [];
+    eintraegeVon(art).slice().sort(function (a, b) {
+      return a.datum < b.datum ? 1 : a.datum > b.datum ? -1 : (b.erstellt || 0) - (a.erstellt || 0);
+    }).forEach(function (e) {
+      var s = trSchluessel(e.training);
+      if (s && !gesehen[s]) { gesehen[s] = true; liste.push(e.training); }
+    });
+    TRAINING_VORSCHLAEGE[art].forEach(function (t) {
+      var s = trSchluessel(t);
+      if (!gesehen[s]) { gesehen[s] = true; liste.push(t); }
+    });
+    return liste;
+  }
+
+  // Name aus dem Feld, mit der bisher benutzten Schreibweise
+  function trainingAusFeld(art) {
+    var t = formVon(art).elements.training.value.trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!t) return '';
+    var vorhanden = trainingsNamen(art).filter(function (n) { return trSchluessel(n) === trSchluessel(t); })[0];
+    return vorhanden || t;
+  }
+
+  function zeichneTraining(art) {
+    var f = formVon(art).elements;
+    // Am gewählten Tag schon trainiert? Dann diesen Namen übernehmen
+    if (!f.training.value && !trainingManuell[art]) {
+      var amTag = eintraegeVon(art).filter(function (e) { return e.datum === f.datum.value && e.training; });
+      if (amTag.length) f.training.value = amTag[amTag.length - 1].training;
+    }
+    var aktuell = trSchluessel(f.training.value);
+    $('#training-chips-' + art).innerHTML = trainingsNamen(art).slice(0, 10).map(function (t) {
+      var aktiv = trSchluessel(t) === aktuell;
+      return '<button type="button" class="chip' + (aktiv ? ' aktiv' : '') + '" data-training="' + esc(t) + '" aria-pressed="' + aktiv + '">' + esc(t) + '</button>';
+    }).join('');
+    if (art === 'kraft') zeichneVergleichKraft(); else zeichneVergleichLauf();
+  }
+
+  // Einträge eines Trainings, nach Datum gruppiert
+  function sitzungen(art, schluessel) {
+    var m = {};
+    eintraegeVon(art).forEach(function (e) {
+      if (trSchluessel(e.training) !== schluessel) return;
+      (m[e.datum] = m[e.datum] || []).push(e);
+    });
+    return m;
+  }
+
+  // Übungen eines Tages in Eintragsreihenfolge, Sätze zusammengefasst
+  function nachUebung(eintraege) {
+    var reihen = [], idx = {};
+    eintraege.slice().sort(function (a, b) { return (a.erstellt || 0) - (b.erstellt || 0); }).forEach(function (e) {
+      var k = uebungsSchluessel(e.uebung);
+      if (!(k in idx)) { idx[k] = reihen.length; reihen.push({ schluessel: k, name: e.uebung, saetze: [] }); }
+      reihen[idx[k]].saetze = reihen[idx[k]].saetze.concat(e.saetze);
+    });
+    return reihen;
+  }
+
+  // Vergleich: zuerst schwerstes Gewicht, dann Wiederholungen, dann Volumen
+  function vergleichSaetze(jetzt, vorher) {
+    var max = function (s) { return Math.max.apply(null, s.map(function (x) { return x.gewicht; })); };
+    var wdh = function (s) { return s.reduce(function (a, x) { return a + x.wdh; }, 0); };
+    var dg = max(jetzt) - max(vorher);
+    if (Math.abs(dg) > 1e-9) return deltaHtml(dg, max(vorher), function (b) { return fz(b, 2) + ' kg'; }, false);
+    var dw = wdh(jetzt) - wdh(vorher);
+    if (dw !== 0) return deltaHtml(dw, wdh(vorher), function (b) { return fz(b, 0) + ' Wdh.'; }, false);
+    var dv = volumenSaetze(jetzt) - volumenSaetze(vorher);
+    return deltaHtml(dv, volumenSaetze(vorher), function (b) { return fz(Math.round(b), 0) + ' kg'; }, false);
+  }
+
+  function vergleichTitel(name, tag, datum) {
+    var abstand = tagNr(datum) - tagNr(tag);
+    return 'Letztes Mal ' + name + ': ' + fmtDatumListe(tag) + ' (vor ' + abstand + (abstand === 1 ? ' Tag)' : ' Tagen)');
+  }
+
+  function zeichneVergleichKraft() {
+    var f = $('#form-kraft').elements, box = $('#vergleich-kraft');
+    var name = f.training.value.trim(), key = trSchluessel(name), datum = f.datum.value;
+    if (!key || !istDatum(datum)) { box.hidden = true; return; }
+    box.hidden = false;
+    var s = sitzungen('kraft', key);
+    var frueher = Object.keys(s).filter(function (d) { return d < datum; }).sort();
+    if (!frueher.length) {
+      $('#vergleich-kraft-titel').textContent = 'Letztes Mal ' + name;
+      $('#vergleich-kraft-inhalt').innerHTML = '<p class="hinweis-klein">Noch kein früheres Training „' + esc(name) +
+        '“. Ab dem nächsten Mal siehst du hier, wie es beim letzten Mal lief.</p>';
+      return;
+    }
+    var tag = frueher[frueher.length - 1];
+    var vorher = nachUebung(s[tag]);
+    var heute = nachUebung(s[datum] || []);
+    var heuteIdx = {}, vorherIdx = {};
+    heute.forEach(function (r) { heuteIdx[r.schluessel] = r; });
+    vergleichVorlagen = {};
+    vorher.forEach(function (r) { vorherIdx[r.schluessel] = r; vergleichVorlagen[r.schluessel] = r; });
+
+    $('#vergleich-kraft-titel').textContent = vergleichTitel(name, tag, datum);
+    var html = '<p class="hinweis-klein">Antippen übernimmt die Werte ins Formular.</p>';
+    html += vorher.map(function (r) {
+      var h = heuteIdx[r.schluessel];
+      return '<div class="vg-zeile">' +
+        '<button type="button" class="vg-uebung" data-vorlage="' + esc(r.schluessel) + '">' +
+        '<span class="vg-name">' + esc(r.name) + '</span>' +
+        '<span class="vg-detail">' + esc(fmtKraft(r.saetze)) + '</span></button>' +
+        (h ? '<span class="vg-heute">heute ' + vergleichSaetze(h.saetze, r.saetze) + '</span>'
+          : '<span class="vg-offen">noch offen</span>') +
+        '</div>';
+    }).join('');
+    var neu = heute.filter(function (r) { return !vorherIdx[r.schluessel]; });
+    if (neu.length) html += '<p class="hinweis-klein">Heute neu dabei: ' + esc(neu.map(function (r) { return r.name; }).join(', ')) + '</p>';
+    var vv = vorher.reduce(function (a, r) { return a + volumenSaetze(r.saetze); }, 0);
+    var hv = heute.reduce(function (a, r) { return a + volumenSaetze(r.saetze); }, 0);
+    html += '<p class="vg-summe">Volumen letztes Mal: <strong class="zahl">' + fz(Math.round(vv), 0) + ' kg</strong>' +
+      (heute.length ? ' · heute bisher: <strong class="zahl">' + fz(Math.round(hv), 0) + ' kg</strong>' : '') + '</p>';
+    $('#vergleich-kraft-inhalt').innerHTML = html;
+  }
+
+  function zeichneVergleichLauf() {
+    var f = $('#form-lauf').elements, box = $('#vergleich-lauf');
+    var name = f.training.value.trim(), key = trSchluessel(name), datum = f.datum.value;
+    if (!key || !istDatum(datum)) { box.hidden = true; return; }
+    box.hidden = false;
+    var s = sitzungen('lauf', key);
+    var frueher = Object.keys(s).filter(function (d) { return d < datum; }).sort();
+    if (!frueher.length) {
+      $('#vergleich-lauf-titel').textContent = 'Letztes Mal ' + name;
+      $('#vergleich-lauf-inhalt').innerHTML = '<p class="hinweis-klein">Noch kein früherer Lauf „' + esc(name) +
+        '“. Ab dem nächsten Mal siehst du hier den Vergleich.</p>';
+      return;
+    }
+    var tag = frueher[frueher.length - 1];
+    var v = summe(s[tag].map(function (l) { return { km: l.km, min: l.minuten, anzahl: 1 }; }));
+    var sek = function (m) { return Math.round(m * 60) + ' s'; };
+    var kmFmt = function (b) { return fz(b, 2) + ' km'; };
+    $('#vergleich-lauf-titel').textContent = vergleichTitel(name, tag, datum);
+    var html = '<div class="vg-zeile"><div><span class="vg-name">' + fz(v.km, 2) + ' km in ' + fmtDauer(v.min) + '</span>' +
+      '<span class="vg-detail">Pace ' + fmtPace(v.min / v.km) + ' min/km</span></div></div>';
+    // Vergleich mit heute: gespeichert oder gerade eingegeben
+    var jetzt = null, wie = '';
+    if (s[datum]) {
+      jetzt = summe(s[datum].map(function (l) { return { km: l.km, min: l.minuten, anzahl: 1 }; }));
+      wie = 'Heute';
+    } else {
+      var km = parseZahl(f.km.value), min = parseDauer(f.minuten.value);
+      if (km > 0 && min > 0) { jetzt = { km: km, min: min }; wie = 'Eingegeben'; }
+    }
+    if (jetzt) {
+      html += '<div class="vg-zeile"><div><span class="vg-name">' + wie + ': ' + fz(jetzt.km, 2) + ' km, Pace ' + fmtPace(jetzt.min / jetzt.km) + '</span></div>' +
+        '<span class="vg-heute">' + deltaHtml(jetzt.min / jetzt.km - v.min / v.km, 0, sek, true) + ' ' +
+        deltaHtml(jetzt.km - v.km, v.km, kmFmt, false) + '</span></div>';
+    }
+    $('#vergleich-lauf-inhalt').innerHTML = html;
   }
 
   function alleEintraege() {
@@ -765,6 +1096,7 @@
       titel = 'Lauf ' + fz(e.km, 2) + ' km';
       detail = fmtDauer(e.minuten) + ' · ' + fmtPace(e.minuten / e.km) + ' min/km';
     }
+    if (e.training) titel += ' <span class="training-tag">' + esc(e.training) + '</span>';
     return '<li class="eintrag ' + x.art + '">' +
       '<span class="eintrag-art" aria-hidden="true"></span>' +
       '<div class="eintrag-inhalt"><div class="eintrag-titel">' + titel + '</div>' +
@@ -1165,12 +1497,21 @@
       var s = datumText(d);
       var hatK = kraft.some(function (k) { return k.datum === s; });
       var hatL = laeufe.some(function (l) { return l.datum === s; });
-      var beschr = TAGE[i] + ' ' + fmtDatum(s) + (hatK || hatL ? ', trainiert' : ', kein Training');
-      html += '<div class="tag' + (hatK || hatL ? ' trainiert' : '') + (s === h ? ' heute' : '') + '" aria-label="' + beschr + '">' +
+      var plan = geplantAm(s);
+      var planOffen = plan && plan.art !== 'ruhe' && !planErledigt(plan);
+      var beschr = TAGE[i] + ' ' + fmtDatum(s) + (hatK || hatL ? ', trainiert' : ', kein Training') +
+        (plan ? ', geplant: ' + plan.titel : '');
+      var gewaehlt = s === ansicht.tagAuswahl;
+      // Hohle Markierung: geplant, noch nicht erledigt
+      var planMarken = !planOffen ? '' :
+        (plan.art === 'kraft' || plan.art === 'kombi' ? '<i class="mk mk-plan mk-kraft"></i>' : '') +
+        (plan.art === 'lauf' || plan.art === 'kombi' ? '<i class="mk mk-plan mk-lauf"></i>' : '');
+      html += '<button type="button" class="tag' + (hatK || hatL ? ' trainiert' : '') + (s === h ? ' heute' : '') + (gewaehlt ? ' gewaehlt' : '') +
+        '" data-tag="' + s + '" aria-pressed="' + gewaehlt + '" aria-label="' + beschr + '">' +
         '<span class="tag-name">' + TAGE[i] + '</span>' +
         '<span class="tag-nr">' + d.getDate() + '</span>' +
-        '<span class="tag-marken">' + (hatK ? '<i class="mk mk-kraft"></i>' : '') + (hatL ? '<i class="mk mk-lauf"></i>' : '') + '</span>' +
-        '</div>';
+        '<span class="tag-marken">' + (hatK ? '<i class="mk mk-kraft"></i>' : '') + (hatL ? '<i class="mk mk-lauf"></i>' : '') + planMarken + '</span>' +
+        '</button>';
     }
     $('#woche-tage').innerHTML = html;
 
@@ -1184,24 +1525,112 @@
     var alle = kraft.map(function (k) { return { art: 'kraft', e: k }; })
       .concat(laeufe.map(function (l) { return { art: 'lauf', e: l }; }))
       .sort(function (x, y) { return x.e.datum < y.e.datum ? -1 : x.e.datum > y.e.datum ? 1 : (x.e.erstellt || 0) - (y.e.erstellt || 0); });
-    if (!alle.length) {
-      $('#woche-liste').innerHTML = '<li class="leer-liste">In dieser Woche keine Einträge.</li>';
+
+    // Ein Tag gewählt: nur dessen Einheiten, Plan und Nachtragen
+    var sel = ansicht.tagAuswahl;
+    if (sel && sel >= vonText && sel <= bisText) {
+      zeichneTagesansicht(sel, alle.filter(function (x) { return x.e.datum === sel; }));
       return;
     }
-    var out = '', letzter = null;
-    alle.forEach(function (x) {
-      if (x.e.datum !== letzter) {
-        letzter = x.e.datum;
-        var dd = textDatum(letzter);
-        out += '<li class="tag-gruppe">' + TAGE[(dd.getDay() + 6) % 7] + ', ' + fmtDatum(letzter) + '</li>';
-      }
-      out += eintragHtml(x, false);
+    $('#woche-liste-titel').textContent = 'Training dieser Woche';
+    $('#woche-alle').hidden = true;
+    $('#tag-aktionen').hidden = true;
+
+    // Tag für Tag: Geplantes und Eingetragenes
+    var out = '';
+    for (var j = 0; j < 7; j++) {
+      var tag = datumText(plusTage(start, j));
+      var eintraege = alle.filter(function (x) { return x.e.datum === tag; });
+      var geplant = geplantAm(tag);
+      if (!eintraege.length && !geplant) continue;
+      var namen = [];
+      eintraege.forEach(function (y) { if (y.e.training && namen.indexOf(y.e.training) < 0) namen.push(y.e.training); });
+      out += '<li class="tag-gruppe">' + TAGE[j] + ', ' + fmtDatum(tag) +
+        (namen.length ? ' · ' + esc(namen.join(', ')) : '') + (tag === h ? ' · heute' : '') + '</li>';
+      if (geplant) out += planEintragHtml(geplant, tag < h);
+      out += eintraege.map(function (x) { return eintragHtml(x, false); }).join('');
+    }
+    $('#woche-liste').innerHTML = out || '<li class="leer-liste">In dieser Woche weder Training noch Plan.</li>';
+  }
+
+  function planEintragHtml(t, vergangen) {
+    var erledigt = planErledigt(t);
+    var marke = t.art === 'ruhe' ? '' : erledigt ? '<span class="plan-ok">erledigt</span>' : vergangen ? '<span class="plan-offen">ausgelassen</span>' : '';
+    return '<li class="plan-eintrag art-' + esc(t.art) + (erledigt ? ' erledigt' : '') + '">' +
+      '<div class="plan-eintrag-kopf"><span>Geplant: <strong>' + esc(t.titel) + '</strong>' + (t.km ? ' · ' + fz(t.km, 1) + ' km' : '') +
+      (t.eigen ? ' <span class="plan-eigen">von dir</span>' : '') + '</span>' +
+      '<span class="plan-eintrag-rechts">' + marke + (erledigt ? '' : startKnopf(t)) + '<button type="button" class="knopf-klein plan-aendern" data-plan-aendern="' + esc(t.datum) + '">Ändern</button></span></div>' +
+      (t.details ? '<span class="plan-eintrag-text">' + esc(t.details) + '</span>' : '') +
+      (planUebungenText(t) ? '<span class="plan-eintrag-text">' + esc(planUebungenText(t)) + '</span>' : '') +
+      '</li>';
+  }
+
+  function geplantAm(datum) {
+    var p = coach.plan;
+    if (!p || !Array.isArray(p.tage)) return null;
+    return p.tage.filter(function (t) { return t.datum === datum; })[0] || null;
+  }
+
+  function zeichneTagesansicht(datum, eintraege) {
+    var d = textDatum(datum), h = heute();
+    $('#woche-liste-titel').textContent = TAGE[(d.getDay() + 6) % 7] + ', ' + fmtDatum(datum) +
+      (datum === h ? ' · heute' : '');
+    $('#woche-alle').hidden = false;
+    $('#tag-aktionen').hidden = false;
+
+    var plan = geplantAm(datum);
+    var planEl = $('#tag-plan');
+    if (plan) {
+      planEl.innerHTML = '<span class="tag-plan-kopf"><strong>Geplant: ' + esc(plan.titel) + (plan.km ? ' · ' + fz(plan.km, 1) + ' km' : '') + '</strong>' +
+        '<span class="plan-knoepfe">' + startKnopf(plan) + '<button type="button" class="knopf-klein plan-aendern" data-plan-aendern="' + esc(datum) + '">Ändern</button></span></span>' +
+        (plan.details ? '<span>' + esc(plan.details) + '</span>' : '') +
+        (planUebungenText(plan) ? '<span>' + esc(planUebungenText(plan)) + '</span>' : '') +
+        (plan.eigen ? '<span class="plan-eigen">von dir festgelegt</span>' : '');
+    }
+    planEl.hidden = !plan;
+    $('#tag-plan-neu').hidden = !!plan || datum < h;
+    $('#tag-eintragen').textContent = datum > h ? 'Für diesen Tag eintragen' : eintraege.length ? 'Weitere Einheit eintragen' : 'Training nachtragen';
+
+    if (!eintraege.length) {
+      $('#woche-liste').innerHTML = '<li class="leer-liste">' +
+        (datum > h ? 'Noch kein Training eingetragen.' : 'An diesem Tag kein Training eingetragen.') + '</li>';
+      return;
+    }
+    var namen = [];
+    eintraege.forEach(function (x) { if (x.e.training && namen.indexOf(x.e.training) < 0) namen.push(x.e.training); });
+    var kraftTag = eintraege.filter(function (x) { return x.art === 'kraft'; });
+    var vol = kraftTag.reduce(function (a, x) { return a + volumen(x.e); }, 0);
+    var zusammen = (namen.length ? esc(namen.join(', ')) + ' · ' : '') +
+      (kraftTag.length ? kraftTag.length + (kraftTag.length === 1 ? ' Übung' : ' Übungen') + ', Volumen ' + fz(Math.round(vol), 0) + ' kg' : '') +
+      (eintraege.length > kraftTag.length ? (kraftTag.length ? ' · ' : '') + (eintraege.length - kraftTag.length) + ' Lauf' : '');
+    $('#woche-liste').innerHTML = '<li class="tag-gruppe">' + zusammen + '</li>' +
+      eintraege.map(function (x) { return eintragHtml(x, false); }).join('');
+  }
+
+  // Gewählten Tag ins Eintragen-Formular übernehmen
+  function tagEintragen() {
+    var datum = ansicht.tagAuswahl;
+    if (!istDatum(datum)) return;
+    var plan = geplantAm(datum);
+    ['kraft', 'lauf'].forEach(function (art) {
+      var f = formVon(art).elements;
+      f.datum.value = datum;
+      f.training.value = '';
+      trainingManuell[art] = false;
     });
-    $('#woche-liste').innerHTML = out;
+    var art = plan && plan.art === 'lauf' ? 'lauf' : 'kraft';
+    if (plan && (plan.art === 'kraft' || plan.art === 'lauf')) {
+      formVon(art).elements.training.value = plan.titel;
+      trainingManuell[art] = true;
+    }
+    setzeArt(art);
+    zeigeTab('eintragen');
+    toast('Datum: ' + fmtDatum(datum));
   }
 
   function wocheBlaettern(n) {
     ansicht.wocheStart = plusTage(ansicht.wocheStart, 7 * n);
+    ansicht.tagAuswahl = null;
     zeichneWoche();
   }
 
@@ -1212,7 +1641,7 @@
   function setzeDesign(id, speichern) {
     var d = DESIGNS.filter(function (x) { return x.id === id; })[0] || DESIGNS[0];
     einst.design = d.id;
-    document.documentElement.setAttribute('data-theme', d.id);
+    document.documentElement.setAttribute('data-design', d.id);
     var meta = $('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', d.farbe);
     if (speichern) einstSchreiben();
@@ -1226,7 +1655,7 @@
   function zeichneDesigns() {
     $('#designs').innerHTML = DESIGNS.map(function (d) {
       return '<button type="button" class="design-karte" data-design="' + d.id + '" aria-pressed="false">' +
-        '<span class="vorschau" data-theme="' + d.id + '">' +
+        '<span class="vorschau" data-design="' + d.id + '">' +
         '<span class="vorschau-titel">' + esc(d.name) + '</span>' +
         '<span class="vorschau-text">' + esc(d.text) + '</span>' +
         '<span class="vorschau-leiste"><span class="vorschau-knopf"></span><span class="vorschau-punkt"></span></span>' +
@@ -1238,9 +1667,18 @@
   function zeichneEinstellungen() {
     statusZeichnen();
     var nk = daten.kraft.length, nl = daten.laeufe.length;
-    $('#bestand').textContent = 'Auf diesem Gerät: ' + nk + (nk === 1 ? ' Krafteintrag' : ' Krafteinträge') + ', ' + nl + (nl === 1 ? ' Lauf' : ' Läufe') + '.';
+    $('#bestand').textContent = (cloud.aktiv ? 'In deinem Claude-Account: ' : 'Auf diesem Gerät: ') + nk + (nk === 1 ? ' Krafteintrag' : ' Krafteinträge') + ', ' + nl + (nl === 1 ? ' Lauf' : ' Läufe') + '.';
+    $('#loeschen-info').textContent = cloud.aktiv
+      ? 'Löscht alle deine Einträge auf all deinen Geräten. Ziel, Plan und Design bleiben erhalten.'
+      : 'Löscht alle Einträge auf diesem Gerät. Das Design bleibt erhalten.';
+    $('#hinweis-geraet').hidden = cloud.aktiv;
+    $('#hinweis-sichern').hidden = cloud.aktiv;
+    $('#hinweis-claude').hidden = !cloud.aktiv;
     var p = $('#letzte-sicherung');
-    if (einst.letzteSicherung) {
+    if (cloud.aktiv) {
+      p.textContent = '';
+      p.classList.remove('fehler');
+    } else if (einst.letzteSicherung) {
       var tage = Math.floor((Date.now() - einst.letzteSicherung) / 864e5);
       p.textContent = 'Letzte Sicherung: ' + fmtDatum(datumText(new Date(einst.letzteSicherung))) + (tage >= 14 ? '. Zeit für eine neue Sicherung.' : '.');
       p.classList.toggle('fehler', tage >= 14 && (nk + nl) > 0);
@@ -1270,7 +1708,7 @@
     var ta = $('#export-text');
     ta.value = exportText();
     $('#export-bereich').hidden = false;
-    $('#export-teilen').hidden = !navigator.share;
+    $('#export-teilen').hidden = IM_CLAUDE || !navigator.share;
   }
 
   function exportKopieren() {
@@ -1342,13 +1780,1265 @@
   }
 
   function allesLoeschen() {
-    frage('Alle Einträge auf diesem Gerät löschen?', 'Weiter').then(function (ja) {
+    frage(cloud.aktiv ? 'Alle deine Einträge löschen? Sie verschwinden auf all deinen Geräten.' : 'Alle Einträge auf diesem Gerät löschen?', 'Weiter').then(function (ja) {
       if (!ja) return;
       return frage('Wirklich alles löschen? Das lässt sich nicht rückgängig machen.', 'Endgültig löschen').then(function (ja2) {
         if (!ja2) return;
         aendern(function (d) { d.kraft = []; d.laeufe = []; });
         toast('Alle Einträge gelöscht');
       });
+    });
+  }
+
+  /* ==========================================================
+     Coach: Ziel, Wochenplan und Fragen, beantwortet von Claude
+     mit den Einträgen der letzten 8 Wochen. Ziel und Plan liegen
+     in der Datenbank (coach/ziel, coach/plan), sonst im Browser.
+     ========================================================== */
+
+  var coach = { sample: null, geprueft: false, aus: false, ziel: null, plan: null, verlauf: [], ctl: null, laeuft: false, abonniert: false };
+  var COACH_FRAGEN = ['Wie läuft mein Training?', 'Was soll ich heute machen?', 'Bin ich auf Kurs für mein Ziel?', 'Tipps für mein nächstes Krafttraining'];
+  var COACH_REGELN = 'Du bist ein erfahrener Trainer für Hybridtraining (Laufen und Krafttraining) und betreust einen Freizeitsportler. ' +
+    'Antworte auf Deutsch, klar, freundlich und konkret, ohne Emojis. Stütze dich auf seine Trainingsdaten und nenne Zahlen daraus, wo es hilft. ' +
+    'Steigere den Laufumfang vorsichtig (höchstens etwa 10 % pro Woche), lege harte Einheiten nicht auf aufeinanderfolgende Tage, ' +
+    'plane schweres Beintraining nicht direkt vor Intervallen oder langen Läufen und plane mindestens einen Ruhetag pro Woche. ' +
+    'Gibt es wenige Daten, beginne zurückhaltend. Bei Schmerzen, Krankheit oder Verletzung rate zu Pause und ärztlicher Abklärung, statt Training zu verordnen.';
+
+  function coachLaden() {
+    try {
+      var c = JSON.parse(localStorage.getItem('training.coach') || '{}');
+      if (c.ziel && typeof c.ziel === 'object') coach.ziel = c.ziel;
+      if (c.plan && typeof c.plan === 'object') coach.plan = c.plan;
+    } catch (e) {}
+  }
+
+  function coachAbonnieren(db) {
+    if (coach.abonniert) return;
+    coach.abonniert = true;
+    ['ziel', 'plan'].forEach(function (feld) {
+      coachDoc(feld).onSnapshot(function (d) {
+        coach[feld] = d.exists ? d.data() : null;
+        if (feld === 'ziel') coach.zielGeladen = true;
+        if (ansicht.tab === 'coach') zeichneCoach();
+        if (ansicht.tab === 'woche') zeichneWoche();
+      }, function () {});
+    });
+  }
+
+  function coachSpeichern(feld, wert) {
+    coach[feld] = wert;
+    if (cloud.aktiv) {
+      cloudAuftrag(function () { return coachDoc(feld).set(wert); });
+    } else {
+      try { localStorage.setItem('training.coach', JSON.stringify({ ziel: coach.ziel, plan: coach.plan })); } catch (e) {}
+    }
+    zeichneCoach();
+  }
+
+  function zielBeschreibung(z) {
+    if (!z || !z.ziel) return '';
+    var teile = [z.ziel];
+    if (z.datum && istDatum(z.datum)) {
+      var wochen = Math.round((tagNr(z.datum) - tagNr(heute())) / 7);
+      teile.push('Wettkampf am ' + fmtDatum(z.datum) + (wochen > 0 ? ' (in ' + wochen + (wochen === 1 ? ' Woche)' : ' Wochen)') : ''));
+    }
+    if (z.zeit) teile.push('Zielzeit ' + z.zeit);
+    teile.push(z.lauftage + ' Lauftage und ' + z.krafttage + ' Krafttage pro Woche');
+    return teile.join(' · ');
+  }
+
+  // Trainingsdaten der letzten 8 Wochen als kompakter Text für Claude
+  function coachKontext() {
+    var h = heute(), hd = textDatum(h);
+    var von = datumText(plusTage(hd, -56));
+    var z = coach.ziel || {};
+    var z1 = [];
+    z1.push('Heute ist ' + TAGE[(hd.getDay() + 6) % 7] + ', ' + h + '.');
+    z1.push('Ziel: ' + (z.ziel || 'noch nicht festgelegt'));
+    if (z.datum && istDatum(z.datum)) z1.push('Wettkampf: ' + z.datum + ' (in ' + (tagNr(z.datum) - tagNr(h)) + ' Tagen)');
+    if (z.zeit) z1.push('Zielzeit: ' + z.zeit);
+    if (z.lauftage != null) z1.push('Zeit pro Woche: ' + z.lauftage + ' Lauftage, ' + z.krafttage + ' Krafttage');
+    if (z.hinweise) z1.push('Hinweise des Sportlers: ' + String(z.hinweise).slice(0, 500));
+
+    // Gesamtüberblick seit dem ersten Eintrag
+    var alleDaten = daten.kraft.map(function (x) { return x.datum; }).concat(daten.laeufe.map(function (x) { return x.datum; })).sort();
+    if (alleDaten.length) {
+      z1.push('', 'Gesamt seit dem ersten Eintrag am ' + alleDaten[0] + ': ' + daten.kraft.length + ' Kraft-Einträge, ' +
+        daten.laeufe.length + ' Läufe mit zusammen ' + fz(daten.laeufe.reduce(function (a, x) { return a + x.km; }, 0), 1) + ' km.');
+    }
+    if (daten.laeufe.length) {
+      var laengster = daten.laeufe.reduce(function (a, x) { return x.km > a.km ? x : a; });
+      var ab5 = daten.laeufe.filter(function (x) { return x.km >= 5; });
+      var schnellster = ab5.length ? ab5.reduce(function (a, x) { return x.minuten / x.km < a.minuten / a.km ? x : a; }) : null;
+      z1.push('Längster Lauf: ' + fz(laengster.km, 2) + ' km am ' + laengster.datum +
+        (schnellster ? '. Schnellste Pace ab 5 km: ' + fmtPace(schnellster.minuten / schnellster.km) + ' min/km am ' + schnellster.datum + ' (' + fz(schnellster.km, 2) + ' km)' : '') + '.');
+    }
+
+    // Alle Übungen über den ganzen Zeitraum
+    var uebListe = uebungen();
+    if (uebListe.length) {
+      z1.push('', 'Alle Übungen seit Beginn:');
+      uebListe.forEach(function (u) {
+        var e = einheitenFuer(u.schluessel);
+        if (!e.length) return;
+        var ohne = e.every(function (x) { return x.max === 0; });
+        var wert = function (x) { return ohne ? x.wdh + ' Wdh.' : fz(x.max, 2) + ' kg'; };
+        var best = e.reduce(function (a, x) { return (ohne ? x.wdh > a.wdh : x.max > a.max) ? x : a; });
+        z1.push('- ' + u.name + ': ' + e.length + (e.length === 1 ? ' Einheit' : ' Einheiten') + ', erstes Mal ' + e[0].datum + ' mit ' + wert(e[0]) +
+          ', Bestwert ' + wert(best) + ' am ' + best.datum + ', zuletzt ' + wert(e[e.length - 1]) + ' am ' + e[e.length - 1].datum);
+      });
+    }
+
+    // Ältere Monate zusammengefasst
+    var monate = {};
+    daten.laeufe.forEach(function (x) {
+      if (x.datum >= von) return;
+      var m = monate[x.datum.slice(0, 7)] = monate[x.datum.slice(0, 7)] || { km: 0, min: 0, laeufe: 0, kraft: {} };
+      m.km += x.km; m.min += x.minuten; m.laeufe++;
+    });
+    daten.kraft.forEach(function (x) {
+      if (x.datum >= von) return;
+      var m = monate[x.datum.slice(0, 7)] = monate[x.datum.slice(0, 7)] || { km: 0, min: 0, laeufe: 0, kraft: {} };
+      m.kraft[x.datum] = true;
+    });
+    var monatsListe = Object.keys(monate).sort();
+    if (monatsListe.length) {
+      z1.push('', 'Frühere Monate (vor den letzten 8 Wochen):');
+      monatsListe.forEach(function (k) {
+        var m = monate[k];
+        z1.push('- ' + k + ': ' + fz(m.km, 1) + ' km in ' + m.laeufe + ' Läufen' + (m.km > 0 ? ' (Ø Pace ' + fmtPace(m.min / m.km) + ')' : '') +
+          ', ' + Object.keys(m.kraft).length + ' Krafteinheiten');
+      });
+    }
+
+    z1.push('', 'Wochenübersicht der letzten 8 Wochen (Montag bis Sonntag):');
+    var ws = wochenStart(hd);
+    for (var w = 7; w >= 0; w--) {
+      var s = datumText(plusTage(ws, -7 * w)), e = datumText(plusTage(ws, -7 * w + 6));
+      var l = daten.laeufe.filter(function (x) { return x.datum >= s && x.datum <= e; });
+      var k = daten.kraft.filter(function (x) { return x.datum >= s && x.datum <= e; });
+      var tage = {};
+      k.forEach(function (x) { tage[x.datum] = true; });
+      z1.push('- Woche ab ' + s + ': ' + fz(l.reduce(function (a, x) { return a + x.km; }, 0), 1) + ' km in ' + l.length + ' Läufen, ' +
+        Object.keys(tage).length + ' Krafteinheiten' + (w === 0 ? ' (laufende Woche)' : ''));
+    }
+
+    var laeufe = daten.laeufe.filter(function (x) { return x.datum >= von; });
+    z1.push('', 'Läufe der letzten 8 Wochen:');
+    if (!laeufe.length) z1.push('- keine');
+    laeufe.forEach(function (x) {
+      z1.push('- ' + x.datum + (x.training ? ' ' + x.training : '') + ': ' + fz(x.km, 2) + ' km in ' + fmtDauer(x.minuten) + ', Pace ' + fmtPace(x.minuten / x.km) + ' min/km');
+    });
+
+    var kraft = daten.kraft.filter(function (x) { return x.datum >= von; });
+    z1.push('', 'Krafttraining der letzten 8 Wochen:');
+    if (!kraft.length) z1.push('- keins');
+    var nachTag = {};
+    kraft.forEach(function (x) { (nachTag[x.datum] = nachTag[x.datum] || []).push(x); });
+    Object.keys(nachTag).sort().forEach(function (d) {
+      var namen = [];
+      nachTag[d].forEach(function (x) { if (x.training && namen.indexOf(x.training) < 0) namen.push(x.training); });
+      z1.push('- ' + d + (namen.length ? ' ' + namen.join('/') : '') + ': ' +
+        nachUebung(nachTag[d]).map(function (r) { return r.name + ' ' + fmtKraft(r.saetze); }).join('; '));
+    });
+    // Plan: letzte Woche und kommende Tage
+    var abHier = datumText(plusTage(hd, -7));
+    var geplant = coach.plan && Array.isArray(coach.plan.tage)
+      ? coach.plan.tage.filter(function (t) { return t.datum >= abHier; }) : [];
+    if (geplant.length) {
+      z1.push('', 'Gespeicherter Plan (letzte Woche und kommende Tage):');
+      geplant.forEach(function (t) {
+        z1.push('- ' + t.datum + ' ' + t.titel + ' [' + t.art + ']' + (t.eigen ? ' (vom Sportler festgelegt)' : '') +
+          (planErledigt(t) ? ' (erledigt)' : '') + (t.details ? ': ' + t.details : ''));
+      });
+    }
+    return z1.join('\n');
+  }
+
+  function coachFehlertext(e) {
+    var c = e && e.code;
+    if (c === 'cancelled') return '';
+    if (c === 'not_granted') { coach.aus = true; return 'Du hast der App den Zugriff auf Claude nicht erlaubt. Öffne die App neu, um es noch einmal zu erlauben.'; }
+    if (c === 'sampling_disabled' || c === 'not_declared' || c === 'capability_disabled' || c === 'capability_removed') {
+      coach.aus = true;
+      return 'Der Coach ist hier nicht verfügbar.';
+    }
+    if (c === 'rate_limited') return 'Gerade zu viele Anfragen, oder dein Claude-Nutzungslimit ist erreicht. Bitte später noch einmal versuchen.';
+    if (c === 'session_expired') return 'Bitte melde dich bei Claude neu an.';
+    if (c === 'invalid_json') return 'Der Plan kam unvollständig an. Bitte noch einmal versuchen.';
+    if (c === 'refused') return 'Darauf antwortet der Coach nicht. Bitte anders formulieren.';
+    if (c === 'prompt_too_large') return 'Zu viele Daten auf einmal. Bitte eine kürzere Frage stellen.';
+    return 'Der Coach ist gerade nicht erreichbar. Bitte noch einmal versuchen.';
+  }
+
+  function coachBeschaeftigt(an) {
+    coach.laeuft = an;
+    $('#plan-erstellen').disabled = an;
+    $('#frage-senden').disabled = an;
+    $$('#coach-fragen .chip').forEach(function (b) { b.disabled = an; });
+    $('#coach-stopp').hidden = !an && !coach.spricht;
+  }
+
+  /* ---------- Wochenplan ---------- */
+
+  function planErstellen() {
+    if (!coach.sample || coach.laeuft) return;
+    var von = heute(), bis = datumText(plusTage(textDatum(von), 6));
+    var prompt = COACH_REGELN + '\n\nErstelle einen Hybrid-Trainingsplan für die 7 Tage von ' + von + ' bis ' + bis +
+      '. Halte dich an die verfügbaren Lauf- und Krafttage. Wurde heute schon trainiert, plane heute nichts Zusätzliches. ' +
+      'Tage mit "vom Sportler festgelegt" übernimmst du unverändert und planst die übrigen Tage passend drumherum.\n\n' +
+      'Trainingsdaten:\n' + coachKontext() + '\n\n' +
+      'Antworte nur mit JSON in genau dieser Form:\n' +
+      '{"fokus": "ein Satz zum Schwerpunkt dieser Woche", "tage": [{"datum": "JJJJ-MM-TT", "art": "lauf", "titel": "Locker", "details": "6 km locker in 6:00 bis 6:20 min/km", "km": 6}, ' +
+      '{"datum": "JJJJ-MM-TT", "art": "kraft", "titel": "Push", "details": "Schwerpunkt Brust und Schultern", "km": null, "uebungen": [{"name": "Bankdrücken", "saetze": 3, "wdh": 8, "gewicht": 62.5}]}], "hinweis": "ein Satz mit dem wichtigsten Tipp"}\n' +
+      'Für Kraft- und Kombitage gib in "uebungen" 3 bis 6 Übungen mit Sätzen, Wiederholungen und Gewicht in kg an. Nutze bekannte Übungen in seiner Schreibweise und Gewichte passend zu seinen letzten Werten; "gewicht" ist null, wenn du es nicht weißt, und 0 ohne Zusatzgewicht.\n' +
+      'Regeln: genau 7 Einträge in "tage", einer pro Datum von ' + von + ' bis ' + bis + ' in dieser Reihenfolge. ' +
+      '"art" ist "lauf", "kraft", "kombi" oder "ruhe". "titel" ist kurz, zum Beispiel Locker, Intervall, Lang, Tempo, Push, Pull, Legs, Ganzkörper, Ruhetag. ' +
+      '"details" sind 1 bis 2 Sätze mit konkreten Vorgaben (Distanz, Pace, Übungen mit Sätzen und Wiederholungen). "km" ist eine Zahl oder null.';
+    coach.ctl = new AbortController();
+    coachBeschaeftigt(true);
+    var status = $('#plan-status');
+    status.hidden = false;
+    status.classList.remove('fehler');
+    status.textContent = 'Der Coach erstellt deinen Plan. Das kann bis zu einer Minute dauern …';
+    coach.sample.json(prompt, { signal: coach.ctl.signal, cache: false }).then(function (p) {
+      if (!planUebernehmen(p, true)) throw { code: 'invalid_json' };
+      status.hidden = true;
+    }, function (e) {
+      var t = coachFehlertext(e);
+      status.textContent = t;
+      status.hidden = !t;
+      status.classList.toggle('fehler', !!t);
+      if (coach.aus) zeichneCoach();
+    }).then(function () { coachBeschaeftigt(false); });
+  }
+
+  function ganzImBereich(x, min, max, standard) {
+    var n = Math.round(Number(x));
+    return isFinite(n) && n >= min && n <= max ? n : standard;
+  }
+
+  function planTagBereinigen(t) {
+    var tag = {
+      datum: t.datum,
+      art: ['lauf', 'kraft', 'kombi', 'ruhe'].indexOf(t.art) >= 0 ? t.art : 'lauf',
+      titel: String(t.titel).slice(0, 40),
+      details: typeof t.details === 'string' ? t.details.slice(0, 400) : '',
+      km: typeof t.km === 'number' && isFinite(t.km) ? t.km : null
+    };
+    // Übungsliste für Krafttage: Grundlage für "Training starten"
+    if ((tag.art === 'kraft' || tag.art === 'kombi') && Array.isArray(t.uebungen)) {
+      var ue = t.uebungen.filter(function (x) { return x && typeof x.name === 'string' && x.name.trim(); }).slice(0, 12).map(function (x) {
+        var g = typeof x.gewicht === 'number' && isFinite(x.gewicht) && x.gewicht >= 0 && x.gewicht < 2000 ? Math.round(x.gewicht * 100) / 100 : null;
+        return { name: x.name.trim().slice(0, 60), saetze: ganzImBereich(x.saetze, 1, 10, 3), wdh: ganzImBereich(x.wdh, 1, 50, 8), gewicht: g };
+      });
+      if (ue.length) tag.uebungen = ue;
+    }
+    return tag;
+  }
+
+  function planUebungenText(t) {
+    if (!Array.isArray(t.uebungen) || !t.uebungen.length) return '';
+    return t.uebungen.map(function (x) {
+      var bekannt = findeUebung(x.name);
+      return (bekannt ? bekannt.name : x.name) + ' ' + x.saetze + ' × ' + x.wdh + (x.gewicht ? ' mit ' + fz(x.gewicht, 2) + ' kg' : '');
+    }).join(' · ');
+  }
+
+  // Neuen Plan speichern. Tage früherer Pläne bleiben (bis 6 Wochen zurück)
+  // erhalten, damit die Wochenübersicht auch vergangene Planwochen zeigt.
+  // eigeneSchuetzen: selbst festgelegte Tage nicht überschreiben (Plan-Knopf).
+  function planUebernehmen(p, eigeneSchuetzen) {
+    var alt = coach.plan && Array.isArray(coach.plan.tage) ? coach.plan.tage : [];
+    var eigene = {};
+    alt.forEach(function (t) { if (t.eigen) eigene[t.datum] = true; });
+    var neu = p && Array.isArray(p.tage) ? p.tage.filter(function (t) {
+      return t && istDatum(t.datum) && typeof t.titel === 'string' && t.titel.trim();
+    }).slice(0, 14).map(planTagBereinigen) : [];
+    if (!neu.length) return 0;
+    neu.sort(function (a, b) { return a.datum < b.datum ? -1 : 1; });
+    var von = neu[0].datum, bis = neu[neu.length - 1].datum;
+    if (eigeneSchuetzen) neu = neu.filter(function (t) { return !eigene[t.datum]; });
+    var neueDaten = {};
+    neu.forEach(function (t) { neueDaten[t.datum] = true; });
+    var grenze = datumText(plusTage(textDatum(heute()), -42));
+    var tage = alt.filter(function (t) { return !neueDaten[t.datum] && t.datum >= grenze; })
+      .concat(neu)
+      .sort(function (a, b) { return a.datum < b.datum ? -1 : 1; })
+      .slice(-60);
+    coachSpeichern('plan', {
+      von: von, bis: bis, erstellt: Date.now(),
+      fokus: typeof p.fokus === 'string' ? p.fokus.slice(0, 300) : '',
+      hinweis: typeof p.hinweis === 'string' ? p.hinweis.slice(0, 300) : '',
+      tage: tage
+    });
+    if (ansicht.tab === 'woche') zeichneWoche();
+    return neu.length || 1;
+  }
+
+  /* ---------- Plan selbst ändern ---------- */
+
+  var planBearbeitung = { datum: null, art: 'kraft' };
+
+  // Einen Tag setzen (tag) oder entfernen (null); als eigene Entscheidung markiert
+  function planTagSetzen(datum, tag) {
+    var p = coach.plan ? JSON.parse(JSON.stringify(coach.plan)) : { von: datum, bis: datum, erstellt: Date.now(), fokus: '', hinweis: '', tage: [] };
+    if (!Array.isArray(p.tage)) p.tage = [];
+    p.tage = p.tage.filter(function (t) { return t.datum !== datum; });
+    if (tag) p.tage.push(tag);
+    p.tage.sort(function (a, b) { return a.datum < b.datum ? -1 : 1; });
+    coachSpeichern('plan', p);
+    if (ansicht.tab === 'woche') zeichneWoche();
+  }
+
+  function planArtZeigen() {
+    $$('#plan-arten [data-planart]').forEach(function (b) {
+      var aktiv = b.dataset.planart === planBearbeitung.art;
+      b.classList.toggle('aktiv', aktiv);
+      b.setAttribute('aria-pressed', aktiv ? 'true' : 'false');
+    });
+    $('#plan-km-feld').hidden = planBearbeitung.art === 'kraft' || planBearbeitung.art === 'ruhe';
+  }
+
+  function planDialogOeffnen(datum) {
+    if (!istDatum(datum)) return;
+    var t = geplantAm(datum);
+    planBearbeitung = { datum: datum, art: t ? t.art : 'kraft' };
+    var f = $('#form-plan').elements;
+    f.titel.value = t ? t.titel : '';
+    f.details.value = t ? t.details || '' : '';
+    f.km.value = t && t.km ? String(t.km).replace('.', ',') : '';
+    $('#plan-dialog-titel').textContent = (t ? 'Plan ändern: ' : 'Plan hinzufügen: ') + fmtDatumListe(datum);
+    $('#plan-dialog-entfernen').hidden = !t;
+    $('#plan-dialog-fehler').hidden = true;
+    planArtZeigen();
+    $('#plan-dialog').hidden = false;
+    f.titel.focus();
+  }
+
+  function planDialogSchliessen() { $('#plan-dialog').hidden = true; }
+
+  function planDialogSpeichern(ev) {
+    ev.preventDefault();
+    var f = ev.target.elements, art = planBearbeitung.art;
+    var titel = f.titel.value.trim().replace(/\s+/g, ' ').slice(0, 40) || (art === 'ruhe' ? 'Ruhetag' : '');
+    var kmText = f.km.value.trim();
+    var km = kmText && art !== 'kraft' && art !== 'ruhe' ? parseZahl(kmText) : null;
+    var fehler = $('#plan-dialog-fehler');
+    if (!titel || (kmText && art !== 'kraft' && art !== 'ruhe' && !(km > 0 && km < 1000))) {
+      fehler.textContent = !titel ? 'Bitte einen Namen eingeben, zum Beispiel Push oder Locker.' : 'Die Distanz bitte als Zahl, zum Beispiel 6,5.';
+      fehler.hidden = false;
+      return;
+    }
+    var neu = {
+      datum: planBearbeitung.datum, art: art, titel: titel,
+      details: f.details.value.trim().slice(0, 400), km: km, eigen: true
+    };
+    // Übungsliste des Coaches behalten, solange es ein Krafttag bleibt
+    var vorher = geplantAm(planBearbeitung.datum);
+    if (vorher && vorher.uebungen && (art === 'kraft' || art === 'kombi')) neu.uebungen = vorher.uebungen;
+    planTagSetzen(planBearbeitung.datum, neu);
+    planDialogSchliessen();
+    toast('Plan gespeichert');
+  }
+
+  function planErledigt(t) {
+    var lauf = daten.laeufe.some(function (x) { return x.datum === t.datum; });
+    var kraft = daten.kraft.some(function (x) { return x.datum === t.datum; });
+    return t.art === 'lauf' ? lauf : t.art === 'kraft' ? kraft : t.art === 'kombi' ? (lauf && kraft) : false;
+  }
+
+  function zeichnePlan() {
+    var p = coach.plan, el = $('#plan');
+    $('#plan-erstellen').textContent = p ? 'Neuen Plan für die nächsten 7 Tage erstellen' : 'Plan für die nächsten 7 Tage erstellen';
+    if (!p || !Array.isArray(p.tage)) {
+      el.innerHTML = '<p class="hinweis-klein">Noch kein Plan. Lege oben dein Ziel fest und lass dir einen Wochenplan erstellen.</p>';
+      $('#plan-stand').textContent = '';
+      return;
+    }
+    var h = heute();
+    // Im Coach alle geplanten Tage ab heute (2 Wochen), egal ob vom Plan-Knopf,
+    // aus dem Chat oder selbst eingetragen. Ältere Tage zeigt die Wochenübersicht.
+    var bisDann = datumText(plusTage(textDatum(h), 13));
+    var aktuell = p.tage.filter(function (t) { return t.datum >= h && t.datum <= bisDann; });
+    if (!aktuell.length) {
+      el.innerHTML = '<p class="hinweis-klein">Für die kommenden Tage ist nichts geplant. Lass dir einen neuen Wochenplan erstellen.</p>';
+      $('#plan-stand').textContent = '';
+      return;
+    }
+    $('#plan-stand').textContent = fmtDatumKurz(aktuell[0].datum) + ' – ' + fmtDatum(aktuell[aktuell.length - 1].datum);
+    var html = p.fokus ? '<p class="plan-fokus">' + esc(p.fokus) + '</p>' : '';
+    html += '<ol class="plan-liste">' + aktuell.map(function (t) {
+      var erledigt = planErledigt(t);
+      var zustand = erledigt ? 'erledigt' : t.datum < h && t.art !== 'ruhe' ? 'verpasst' : t.datum === h ? 'heute' : '';
+      return '<li class="plan-tag ' + zustand + ' art-' + esc(t.art) + '">' +
+        '<span class="plan-datum">' + esc(fmtDatumListe(t.datum)) + '</span>' +
+        '<span class="plan-inhalt"><strong>' + esc(t.titel) + (t.km ? ' · ' + fz(t.km, 1) + ' km' : '') + '</strong>' +
+        (t.details ? '<span>' + esc(t.details) + '</span>' : '') +
+        (planUebungenText(t) ? '<span>' + esc(planUebungenText(t)) + '</span>' : '') + '</span>' +
+        '<span class="plan-marke">' + (erledigt ? 'erledigt' : zustand === 'heute' ? 'heute' : '') +
+        (t.eigen ? '<span class="plan-eigen">von dir</span>' : '') +
+        (erledigt ? '' : startKnopf(t)) + '<button type="button" class="knopf-klein plan-aendern" data-plan-aendern="' + esc(t.datum) + '">Ändern</button></span>' +
+        '</li>';
+    }).join('') + '</ol>';
+    if (p.hinweis) html += '<p class="hinweis-klein">' + esc(p.hinweis) + '</p>';
+    el.innerHTML = html;
+  }
+
+  /* ---------- Fragen ---------- */
+
+  function frageSenden(text, gesprochen) {
+    text = String(text || '').trim();
+    if (!text || !coach.sample || coach.laeuft) return;
+    vorlesenStoppen();
+    coach.verlauf.push({ role: 'user', content: text });
+    var vorlesen = !!coach.tts && (gesprochen || einst.vorlesen === true);
+    var regeln = COACH_REGELN + ' Antworte in höchstens 150 Wörtern' +
+      (vorlesen ? ', in ganzen Sätzen ohne Aufzählungszeichen, denn die Antwort wird vorgelesen.' : ', gern mit kurzen Aufzählungen. Verwende kein Markdown außer einfachen Aufzählungen mit "-".') +
+      (coach.werkzeuge ? ' Will der Sportler etwas sehen (eine Übung, seine Läufe, eine Woche), öffne es mit den Werkzeugen in der App und erkläre kurz, was zu sehen ist.' +
+        ' Bittet er um einen Trainingsplan oder eine Änderung daran, speichere die Tage mit plan_speichern (heute ist ' + heute() + '), damit sie in seiner Wochenübersicht stehen, und fasse den Plan im Text nur kurz zusammen.' +
+        ' Tage mit "vom Sportler festgelegt" hat er selbst bestimmt: Ändere sie nur, wenn er ausdrücklich darum bittet.' +
+        ' Für Details zu älteren Einträgen nutze eintraege_lesen.' : '') +
+      ' Der Sportler entscheidet selbst: Deine Pläne sind Vorschläge.';
+    // Fehlermeldungen bleiben sichtbar, gehen aber nicht an Claude
+    var gespraech = coach.verlauf.filter(function (m) { return !m.fehler; }).slice(-8);
+    var turns = [{ role: 'user', content: regeln + '\n\nTrainingsdaten:\n' + coachKontext() }].concat(
+      gespraech.map(function (m) { return { role: m.role, content: m.content }; }));
+    var antwort = { role: 'assistant', content: '', denkt: true };
+    coach.verlauf.push(antwort);
+    zeichneChat();
+    coach.ctl = new AbortController();
+    coachBeschaeftigt(true);
+    var optionen = {
+      cache: false,
+      signal: coach.ctl.signal,
+      onText: function (u) { antwort.content = u.text; antwort.denkt = false; zeichneChat(); }
+    };
+    if (coach.werkzeuge) optionen.tools = coachWerkzeuge();
+    coach.sample(turns, optionen).then(function (r) {
+      antwort.content = r.text;
+      antwort.denkt = false;
+      if (vorlesen) vorlesenStarten(r.text);
+    }, function (e) {
+      antwort.denkt = false;
+      var t = coachFehlertext(e);
+      antwort.content = (e && e.text ? e.text + '\n\n' : '') + (t ? '(' + t + ')' : '');
+      if (!antwort.content) coach.verlauf.pop();
+      else antwort.fehler = true;
+    }).then(function () {
+      coachBeschaeftigt(false);
+      zeichneChat();
+      if (coach.aus) zeichneCoach();
+    });
+  }
+
+  /* ---------- Werkzeuge: der Coach zeigt Daten in der App ---------- */
+
+  function findeUebung(name) {
+    var key = uebungsSchluessel(String(name || ''));
+    var liste = uebungen();
+    return liste.filter(function (u) { return u.schluessel === key; })[0] ||
+      liste.filter(function (u) { return key && (u.schluessel.indexOf(key) >= 0 || key.indexOf(u.schluessel) >= 0); })[0];
+  }
+
+  function zeitraumSetzen(z) {
+    if (ZEITRAEUME.some(function (x) { return x[0] === z; })) ansicht.zeitraum = z;
+  }
+
+  function coachWerkzeuge() {
+    return [{
+      name: 'zeige_uebung',
+      description: 'Öffnet in der App den Verlauf einer Kraftübung (Diagramm und Fortschritt), damit der Sportler ihn sieht. Gibt die Werte je Trainingstag zurück: schwerstes Gewicht, geschätztes 1RM und Volumen.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          uebung: { type: 'string', description: 'Name der Übung, wie in den Trainingsdaten' },
+          zeitraum: { type: 'string', enum: ['4w', '3m', '6m', '1j', 'alles'], description: 'Angezeigter Zeitraum, Standard 3m' }
+        },
+        required: ['uebung']
+      },
+      execute: function (input) {
+        var u = findeUebung(input.uebung);
+        if (!u) throw new Error('Übung nicht gefunden. Vorhanden: ' + uebungen().map(function (x) { return x.name; }).join(', '));
+        ansicht.uebung = u.schluessel;
+        ansicht.kennzahl = 'max';
+        zeitraumSetzen(String(input.zeitraum || ''));
+        zeigeTab('verlauf');
+        $('#karte-uebung').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return u.name + ':\n' + einheitenFuer(u.schluessel).slice(-12).map(function (e) {
+          return e.datum + ': schwerstes Gewicht ' + e.max + ' kg, 1RM ' + Math.round(e.e1rm * 10) / 10 + ' kg, Volumen ' + Math.round(e.volumen) + ' kg';
+        }).join('\n');
+      }
+    }, {
+      name: 'zeige_laeufe',
+      description: 'Öffnet in der App die Diagramme zu Pace und Distanz der Läufe. Gibt die Läufe im gewählten Zeitraum zurück.',
+      inputSchema: {
+        type: 'object',
+        properties: { zeitraum: { type: 'string', enum: ['4w', '3m', '6m', '1j', 'alles'], description: 'Angezeigter Zeitraum, Standard 3m' } }
+      },
+      execute: function (input) {
+        zeitraumSetzen(String(input.zeitraum || ''));
+        zeigeTab('verlauf');
+        $('#chart-pace').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        var start = zeitraumStart(ansicht.zeitraum);
+        var l = daten.laeufe.filter(function (x) { return !start || x.datum >= start; });
+        return l.length ? l.map(function (x) {
+          return x.datum + ': ' + x.km + ' km, Pace ' + fmtPace(x.minuten / x.km) + (x.training ? ', ' + x.training : '');
+        }).join('\n') : 'Keine Läufe in diesem Zeitraum.';
+      }
+    }, {
+      name: 'plan_speichern',
+      description: 'Speichert Trainingstage in der App. Sie erscheinen dann in der Wochenübersicht und im Coach-Bereich. Tage mit demselben Datum werden ersetzt, andere bleiben. Gibt zurück, wie viele Tage gespeichert wurden.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          fokus: { type: 'string', description: 'Ein Satz zum Schwerpunkt' },
+          hinweis: { type: 'string', description: 'Ein Satz mit dem wichtigsten Tipp' },
+          tage: {
+            type: 'array',
+            description: 'Ein Eintrag pro Tag, höchstens 14',
+            items: {
+              type: 'object',
+              properties: {
+                datum: { type: 'string', description: 'JJJJ-MM-TT' },
+                art: { type: 'string', enum: ['lauf', 'kraft', 'kombi', 'ruhe'] },
+                titel: { type: 'string', description: 'Kurz, z. B. Intervall, Lang, Push, Legs, Ruhetag' },
+                details: { type: 'string', description: '1 bis 2 Sätze mit Distanz, Pace oder Übungen' },
+                km: { type: ['number', 'null'] },
+                uebungen: {
+                  type: 'array',
+                  description: 'Für Kraft- und Kombitage: 3 bis 6 Übungen mit Zielwerten, Gewicht passend zu seinen bisherigen Werten (null wenn unbekannt, 0 ohne Zusatzgewicht)',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      name: { type: 'string', description: 'Übungsname, bekannte Übungen in seiner Schreibweise' },
+                      saetze: { type: 'integer' },
+                      wdh: { type: 'integer' },
+                      gewicht: { type: ['number', 'null'] }
+                    },
+                    required: ['name', 'saetze', 'wdh']
+                  }
+                }
+              },
+              required: ['datum', 'art', 'titel']
+            }
+          }
+        },
+        required: ['tage']
+      },
+      execute: function (input) {
+        var n = planUebernehmen(input);
+        if (!n) throw new Error('Keine gültigen Tage. Jeder Tag braucht datum (JJJJ-MM-TT), art und titel.');
+        return n + ' Tage gespeichert. Sie stehen jetzt in der Wochenübersicht.';
+      }
+    }, {
+      name: 'eintraege_lesen',
+      description: 'Liest eingetragene Einheiten in einem Zeitraum, auch weit zurück: Krafttraining mit allen Sätzen und Läufe mit Distanz, Dauer und Pace. Optional nur eine Übung. Gibt höchstens 200 Zeilen zurück.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          von: { type: 'string', description: 'JJJJ-MM-TT' },
+          bis: { type: 'string', description: 'JJJJ-MM-TT' },
+          uebung: { type: 'string', description: 'Optional: nur diese Übung' }
+        },
+        required: ['von', 'bis']
+      },
+      execute: function (input) {
+        var von = String(input.von || ''), bis = String(input.bis || '');
+        if (!istDatum(von) || !istDatum(bis)) throw new Error('von und bis bitte als JJJJ-MM-TT angeben.');
+        var u = input.uebung ? findeUebung(input.uebung) : null;
+        if (input.uebung && !u) throw new Error('Übung nicht gefunden. Vorhanden: ' + uebungen().map(function (x) { return x.name; }).join(', '));
+        var zeilen = [];
+        alleEintraege().slice().reverse().forEach(function (x) {
+          var e = x.e;
+          if (e.datum < von || e.datum > bis) return;
+          if (x.art === 'kraft') {
+            if (u && uebungsSchluessel(e.uebung) !== u.schluessel) return;
+            zeilen.push(e.datum + (e.training ? ' ' + e.training : '') + ': ' + e.uebung + ' ' + fmtKraft(e.saetze));
+          } else if (!u) {
+            zeilen.push(e.datum + (e.training ? ' ' + e.training : '') + ': Lauf ' + fz(e.km, 2) + ' km in ' + fmtDauer(e.minuten) + ', Pace ' + fmtPace(e.minuten / e.km));
+          }
+        });
+        if (!zeilen.length) return 'Keine Einträge in diesem Zeitraum.';
+        return zeilen.slice(0, 200).join('\n') + (zeilen.length > 200 ? '\n(gekürzt, ' + zeilen.length + ' Einträge)' : '');
+      }
+    }, {
+      name: 'zeige_woche',
+      description: 'Öffnet in der App die Wochenübersicht der Woche, die das Datum enthält, und gibt ihre Summen zurück.',
+      inputSchema: {
+        type: 'object',
+        properties: { datum: { type: 'string', description: 'Ein Datum der Woche als JJJJ-MM-TT' } },
+        required: ['datum']
+      },
+      execute: function (input) {
+        var d = String(input.datum || '');
+        if (!istDatum(d)) throw new Error('Datum bitte als JJJJ-MM-TT angeben.');
+        ansicht.wocheStart = wochenStart(textDatum(d));
+        zeigeTab('woche');
+        return $('#woche-kw').textContent + ' ' + $('#woche-spanne').textContent + ': ' +
+          $('#s-kraft').textContent + ' Krafteinheiten, ' + $('#s-laeufe').textContent + ' Läufe, ' +
+          $('#s-km').textContent + ' km, Volumen ' + $('#s-volumen').textContent + ' kg';
+      }
+    }];
+  }
+
+  /* ---------- Sprache: Mikrofon und Vorlesen ---------- */
+
+  function vorlesenStarten(text) {
+    if (!coach.tts) return;
+    var sauber = String(text).replace(/^\s*[-*]\s+/gm, '').replace(/[*_#`]/g, '').slice(0, 2000);
+    if (!sauber.trim()) return;
+    coach.tts.speak(sauber).catch(function () {});
+  }
+
+  function vorlesenStoppen() {
+    if (coach.tts) { try { coach.tts.stop(); } catch (e) {} }
+  }
+
+  function mikroEinrichten(d) {
+    coach.dictation = d;
+    var knopf = $('#mikro');
+    knopf.hidden = false;
+    $('#mikro-hinweis').hidden = true;
+    var feld = $('#form-frage').elements.frage;
+    var basis = '';
+    d.onPartial(function (e) {
+      feld.value = (basis + (e.text ? ' ' + e.text : '')).trim();
+    });
+    d.onFinal(function (e) {
+      basis = (basis + e.text).replace(/^\s+/, '');
+      feld.value = basis;
+    });
+    d.onState(function (e) {
+      var hoert = e.state === 'listening' || e.state === 'starting';
+      knopf.classList.toggle('aktiv', hoert);
+      knopf.setAttribute('aria-pressed', hoert ? 'true' : 'false');
+      knopf.setAttribute('aria-label', hoert ? 'Zuhören beenden und Frage senden' : 'Frage sprechen');
+      $('#mikro-status').hidden = !hoert;
+      if (e.state !== 'idle') return;
+      if (e.reason === 'stopped' || e.reason === 'viewer_stopped') {
+        // Gesprochene Frage direkt senden
+        var frage = feld.value.trim();
+        feld.value = '';
+        basis = '';
+        if (frage) frageSenden(frage, true);
+      } else if (e.reason === 'not_granted' || e.reason === 'unavailable') {
+        knopf.hidden = true;
+        $('#mikro-hinweis').hidden = false;
+      } else if (e.reason === 'rate_limited' || e.reason === 'upstream_error') {
+        toast('Mikrofon gerade nicht verfügbar');
+      }
+    });
+    knopf.addEventListener('click', function () {
+      if (d.active()) { d.stop().catch(function () {}); return; }
+      vorlesenStoppen();
+      basis = feld.value.trim();
+      // start() muss direkt im Klick laufen
+      d.start().catch(function (err) {
+        if (err && err.code === 'not_granted') toast('Mikrofon nicht erlaubt');
+        else if (err && err.code === 'unavailable') toast('Sprechen ist hier nicht verfügbar');
+      });
+    });
+  }
+
+  function zeichneChat() {
+    var el = $('#chat');
+    el.innerHTML = '';
+    coach.verlauf.forEach(function (m) {
+      var b = document.createElement('div');
+      b.className = 'blase ' + (m.role === 'user' ? 'du' : 'coach') + (m.fehler ? ' fehler-blase' : '');
+      b.textContent = m.denkt ? 'Der Coach denkt nach …' : m.content;
+      el.appendChild(b);
+    });
+    el.hidden = !coach.verlauf.length;
+    var letzte = el.lastElementChild;
+    if (letzte && coach.laeuft) letzte.scrollIntoView({ block: 'nearest' });
+  }
+
+  /* ---------- Ziel ---------- */
+
+  function zielFormularFuellen() {
+    var f = $('#form-ziel').elements, z = coach.ziel || {};
+    f.ziel.value = z.ziel || 'Halbmarathon';
+    f.datum.value = z.datum || '';
+    f.zeit.value = z.zeit || '';
+    f.lauftage.value = z.lauftage != null ? String(z.lauftage) : '3';
+    f.krafttage.value = z.krafttage != null ? String(z.krafttage) : '2';
+    f.hinweise.value = z.hinweise || '';
+  }
+
+  function zielSpeichern(ev) {
+    ev.preventDefault();
+    var f = ev.target.elements;
+    var lauf = parseGanz(f.lauftage.value), kraft = parseGanz(f.krafttage.value);
+    var zeit = f.zeit.value.trim();
+    var fehler = [];
+    if (!f.ziel.value.trim()) fehler.push('Ziel');
+    if (f.datum.value && !istDatum(f.datum.value)) fehler.push('Datum');
+    if (zeit && !(parseDauer(zeit) > 0)) fehler.push('Zielzeit (z. B. 1:59:00)');
+    if (!(lauf >= 0 && lauf <= 7)) fehler.push('Lauftage (0 bis 7)');
+    if (!(kraft >= 0 && kraft <= 7)) fehler.push('Krafttage (0 bis 7)');
+    var p = $('#ziel-fehler');
+    p.textContent = fehler.length ? 'Bitte prüfen: ' + fehler.join(', ') + '.' : '';
+    p.hidden = !fehler.length;
+    if (fehler.length) return;
+    $('#form-ziel').hidden = true;
+    coachSpeichern('ziel', {
+      ziel: f.ziel.value.trim().slice(0, 80), datum: f.datum.value || '', zeit: zeit.slice(0, 12),
+      lauftage: lauf, krafttage: kraft, hinweise: f.hinweise.value.trim().slice(0, 500), geaendert: Date.now()
+    });
+    toast('Ziel gespeichert');
+  }
+
+  function zeichneCoach() {
+    var verfuegbar = IM_CLAUDE && !coach.aus && (coach.sample || !coach.geprueft);
+    $('#coach-nicht').hidden = verfuegbar;
+    $('#coach-bereich').hidden = !verfuegbar;
+    if (!verfuegbar) return;
+    var beschreibung = zielBeschreibung(coach.ziel);
+    $('#ziel-text').textContent = beschreibung || 'Noch kein Ziel festgelegt.';
+    $('#ziel-bearbeiten').textContent = beschreibung ? 'Ändern' : 'Festlegen';
+    // Zielformular nur aufklappen, wenn sicher kein Ziel gespeichert ist
+    var zielBekannt = !cloud.aktiv || coach.zielGeladen;
+    if (!beschreibung && zielBekannt && $('#form-ziel').hidden && !$('#form-ziel').dataset.gezeigt) {
+      $('#form-ziel').dataset.gezeigt = '1';
+      zielFormularFuellen();
+      $('#form-ziel').hidden = false;
+    }
+    $('#coach-fragen').innerHTML = COACH_FRAGEN.map(function (q) {
+      return '<button type="button" class="chip" data-frage="' + esc(q) + '"' + (coach.laeuft ? ' disabled' : '') + '>' + esc(q) + '</button>';
+    }).join('');
+    zeichnePlan();
+    zeichneChat();
+  }
+
+  function coachVerbinden() {
+    $('#ziel-bearbeiten').addEventListener('click', function () {
+      var form = $('#form-ziel');
+      if (form.hidden) zielFormularFuellen();
+      form.hidden = !form.hidden;
+    });
+    $('#form-ziel').addEventListener('submit', zielSpeichern);
+    $('#plan-erstellen').addEventListener('click', planErstellen);
+    $('#coach-fragen').addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-frage]');
+      if (b) frageSenden(b.dataset.frage);
+    });
+    $('#form-frage').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var feld = ev.target.elements.frage;
+      if (!feld.value.trim()) return;
+      frageSenden(feld.value);
+      feld.value = '';
+    });
+    $('#coach-stopp').addEventListener('click', function () {
+      if (coach.ctl) coach.ctl.abort();
+      vorlesenStoppen();
+    });
+    $('#vorlesen').addEventListener('change', function (ev) {
+      einst.vorlesen = ev.target.checked;
+      einstSchreiben();
+      if (!ev.target.checked) vorlesenStoppen();
+    });
+  }
+
+  /* ==========================================================
+     Training starten: geführtes Training nach Plan oder nach dem
+     letzten Training mit demselben Namen. Der Zwischenstand liegt
+     im Browser, damit nichts verloren geht, wenn die App zugeht.
+     ========================================================== */
+
+  var KEY_SITZUNG = 'training.sitzung';
+  var PAUSE_SEK = 90;
+  var ICON_HAKEN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  var sitzung = null;
+  var sitzungTakt = null;
+
+  function sitzungLaden() {
+    try {
+      var s = JSON.parse(localStorage.getItem(KEY_SITZUNG) || 'null');
+      if (s && s.start && Array.isArray(s.uebungen)) sitzung = s;
+    } catch (e) {}
+  }
+
+  function sitzungMerken() {
+    try {
+      if (sitzung) localStorage.setItem(KEY_SITZUNG, JSON.stringify(sitzung));
+      else localStorage.removeItem(KEY_SITZUNG);
+    } catch (e) {}
+  }
+
+  function kgText(g) { return g == null || g === '' ? '' : String(g).replace('.', ','); }
+
+  function zeitText(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+    return (h ? h + ':' + pad(m) : m) + ':' + pad(x);
+  }
+
+  // Eine Übung mit Zielwerten; fehlende Werte vom letzten Mal
+  function sitzungUebung(name, saetze, wdh, gewicht) {
+    var u = findeUebung(name);
+    name = grossAnfang(String(name).trim());
+    var letzte = u ? u.letzter.saetze : null;
+    var g = gewicht != null ? gewicht : (letzte ? letzte[0].gewicht : null);
+    var n = Math.max(1, Math.min(10, saetze || (letzte ? letzte.length : 3)));
+    var w = wdh || (letzte ? letzte[0].wdh : 8);
+    var liste = [];
+    for (var i = 0; i < n; i++) liste.push({ wdh: String(w), gewicht: kgText(g), fertig: false });
+    return {
+      name: u ? u.name : String(name).trim().slice(0, 60),
+      ziel: 'Ziel: ' + n + ' × ' + w + ' Wdh.' + (g ? ' mit ' + fz(g, 2) + ' kg' : g === 0 ? ' ohne Zusatzgewicht' : ''),
+      saetze: liste
+    };
+  }
+
+  function sitzungBauen(titel, art, plan) {
+    var s = {
+      titel: titel || (art === 'lauf' ? 'Lauf' : 'Training'), datum: heute(), start: Date.now(),
+      uebungen: [], lauf: null, pauseBis: null, details: plan && plan.details ? plan.details : ''
+    };
+    if (art !== 'lauf') {
+      if (plan && Array.isArray(plan.uebungen) && plan.uebungen.length) {
+        s.uebungen = plan.uebungen.map(function (x) { return sitzungUebung(x.name, x.saetze, x.wdh, x.gewicht); });
+      } else if (titel) {
+        // Vorlage: letztes Training mit demselben Namen
+        var m = sitzungen('kraft', trSchluessel(titel)), tage = Object.keys(m).sort();
+        if (tage.length) {
+          s.uebungen = nachUebung(m[tage[tage.length - 1]]).map(function (r) {
+            return {
+              name: r.name, ziel: 'Letztes Mal: ' + fmtKraft(r.saetze),
+              saetze: r.saetze.map(function (x) { return { wdh: String(x.wdh), gewicht: kgText(x.gewicht), fertig: false }; })
+            };
+          });
+        }
+      }
+    }
+    if (art === 'lauf' || art === 'kombi') {
+      s.lauf = { zielKm: plan && plan.km ? plan.km : null, km: plan && plan.km ? kgText(plan.km) : '', basis: 0, seit: null, dauer: '', dauerManuell: false };
+    }
+    return s;
+  }
+
+  function trainingStarten(titel, art, plan) {
+    var los = function () {
+      sitzung = sitzungBauen(titel, art, plan);
+      sitzungMerken();
+      zeichneSitzung();
+      zeigeTab('sitzung');
+      sitzungTaktStarten();
+    };
+    if (sitzung) {
+      frage('Es läuft schon ein Training. Verwerfen und neu starten?', 'Neu starten').then(function (ja) { if (ja) los(); });
+    } else {
+      los();
+    }
+  }
+
+  function laufMs() {
+    var l = sitzung.lauf;
+    return l.basis + (l.seit ? Date.now() - l.seit : 0);
+  }
+
+  function zeichneSitzung() {
+    if (!sitzung) return;
+    $('#sz-titel').textContent = sitzung.titel;
+    $('#sz-details').textContent = sitzung.details || '';
+    $('#sz-details').hidden = !sitzung.details;
+    $('#sz-fehler').hidden = true;
+    $('#sz-uebungen').innerHTML = sitzung.uebungen.map(function (u, i) {
+      return '<div class="karte sz-uebung">' +
+        '<div class="karte-kopf"><h2>' + esc(u.name) + '</h2>' +
+        '<button type="button" class="knopf-klein" data-sz-entfernen="' + i + '">Entfernen</button></div>' +
+        (u.ziel ? '<p class="hinweis-klein sz-ziel">' + esc(u.ziel) + '</p>' : '') +
+        u.saetze.map(function (s, j) {
+          var nr = j + 1;
+          return '<div class="sz-satz' + (s.fertig ? ' fertig' : '') + '">' +
+            '<span class="sz-nr">' + nr + '</span>' +
+            '<input type="text" inputmode="numeric" pattern="[0-9]*" data-i="' + i + '" data-s="' + j + '" data-feld="wdh" value="' + esc(s.wdh) + '" placeholder="0" aria-label="' + esc(u.name) + ', Satz ' + nr + ', Wiederholungen">' +
+            '<span class="sz-einheit">Wdh.</span>' +
+            '<input type="text" inputmode="decimal" data-i="' + i + '" data-s="' + j + '" data-feld="gewicht" value="' + esc(s.gewicht) + '" placeholder="0" aria-label="' + esc(u.name) + ', Satz ' + nr + ', Gewicht in kg">' +
+            '<span class="sz-einheit">kg</span>' +
+            '<button type="button" class="sz-haken" data-haken="' + i + ':' + j + '" aria-pressed="' + s.fertig + '" aria-label="Satz ' + nr + ' erledigt">' + ICON_HAKEN + '</button>' +
+            '</div>';
+        }).join('') +
+        '<button type="button" class="knopf-klein sz-satz-plus" data-satz-plus="' + i + '">Satz hinzufügen</button>' +
+        '</div>';
+    }).join('');
+    $('#sz-leer').hidden = sitzung.uebungen.length > 0 || !!sitzung.lauf;
+    var l = sitzung.lauf;
+    $('#sz-lauf').hidden = !l;
+    if (l) {
+      $('#sz-km').value = l.km;
+      $('#sz-dauer').value = l.dauer;
+      $('#sz-lauf-ziel').textContent = l.zielKm ? 'Ziel: ' + fz(l.zielKm, 1) + ' km' : '';
+    }
+    sitzungTick();
+  }
+
+  // Jede Sekunde: Trainingsuhr, Pause, Stoppuhr, Balken
+  function sitzungTick() {
+    var banner = $('#sitzung-banner');
+    if (!sitzung) { banner.hidden = true; return; }
+    var dauer = zeitText(Date.now() - sitzung.start);
+    $('#sz-uhr').textContent = dauer;
+    $('#sitzung-banner-text').textContent = sitzung.titel + ' läuft · ' + dauer;
+    banner.hidden = ansicht.tab === 'sitzung';
+    var p = $('#sz-pause');
+    if (sitzung.pauseBis && sitzung.pauseBis > Date.now()) {
+      p.hidden = false;
+      $('#sz-pause-text').textContent = 'Pause ' + zeitText(sitzung.pauseBis - Date.now());
+    } else {
+      if (sitzung.pauseBis) { sitzung.pauseBis = null; sitzungMerken(); }
+      p.hidden = true;
+    }
+    var l = sitzung.lauf;
+    if (l) {
+      $('#sz-lauf-uhr').textContent = zeitText(laufMs());
+      $('#sz-lauf-knopf').textContent = l.seit ? 'Pause' : l.basis ? 'Weiter' : 'Lauf starten';
+      $('#sz-lauf-knopf').classList.toggle('laeuft', !!l.seit);
+      if (!l.dauerManuell && (l.seit || l.basis)) {
+        l.dauer = zeitText(laufMs());
+        if (document.activeElement !== $('#sz-dauer')) $('#sz-dauer').value = l.dauer;
+      }
+    }
+  }
+
+  function sitzungTaktStarten() {
+    if (!sitzungTakt) sitzungTakt = setInterval(sitzungTick, 1000);
+  }
+
+  function sitzungFehler(text) {
+    var p = $('#sz-fehler');
+    p.textContent = text || '';
+    p.hidden = !text;
+  }
+
+  function sitzungSchliessen() {
+    sitzung = null;
+    sitzungMerken();
+    sitzungTick();
+  }
+
+  function sitzungBeenden() {
+    var neueK = [], fehlerhaft = [];
+    sitzung.uebungen.forEach(function (u) {
+      var s = [];
+      u.saetze.forEach(function (x) {
+        if (!x.fertig) return;
+        var w = parseGanz(x.wdh), g = String(x.gewicht).trim() === '' ? 0 : parseZahl(x.gewicht);
+        if (w >= 1 && w < 10000 && g >= 0 && g < 2000) s.push({ wdh: w, gewicht: Math.round(g * 100) / 100 });
+        else if (fehlerhaft.indexOf(u.name) < 0) fehlerhaft.push(u.name);
+      });
+      if (s.length) neueK.push({ uebung: u.name, saetze: s });
+    });
+    var lauf = null, l = sitzung.lauf;
+    if (l && (l.km || l.basis || l.seit)) {
+      var km = parseZahl(l.km), min = parseDauer(l.dauer || zeitText(laufMs()));
+      if (km > 0 && km < 1000 && min > 0) lauf = { km: km, min: min };
+      else fehlerhaft.push('Lauf: Distanz und Dauer');
+    }
+    if (fehlerhaft.length) {
+      sitzungFehler('Bitte prüfen: ' + fehlerhaft.join(', ') + '.');
+      return;
+    }
+    if (!neueK.length && !lauf) {
+      frage('Noch nichts abgehakt. Training beenden, ohne etwas zu speichern?', 'Beenden').then(function (ja) {
+        if (!ja) return;
+        sitzungSchliessen();
+        zeigeTab('woche');
+      });
+      return;
+    }
+    var titel = sitzung.titel, datum = sitzung.datum, basis = Date.now();
+    aendern(function (d) {
+      neueK.forEach(function (k, i) {
+        var vorhanden = findeUebung(k.uebung);
+        d.kraft.push({ id: neueId('k_'), datum: datum, uebung: vorhanden ? vorhanden.name : k.uebung, saetze: k.saetze, training: titel, erstellt: basis + i });
+      });
+      if (lauf) {
+        d.laeufe.push({ id: neueId('l_'), datum: datum, km: Math.round(lauf.km * 1000) / 1000, minuten: Math.round(lauf.min * 1000) / 1000, training: titel, erstellt: basis + 50 });
+      }
+    });
+    sitzungSchliessen();
+    ansicht.wocheStart = wochenStart(textDatum(datum));
+    ansicht.tagAuswahl = datum;
+    zeigeTab('woche');
+    toast('Training gespeichert');
+  }
+
+  function sitzungVerbinden() {
+    var bereich = $('#tab-sitzung');
+    bereich.addEventListener('input', function (ev) {
+      var el = ev.target;
+      if (!sitzung) return;
+      if (el.dataset.feld) {
+        var s = sitzung.uebungen[+el.dataset.i] && sitzung.uebungen[+el.dataset.i].saetze[+el.dataset.s];
+        if (s) { s[el.dataset.feld] = el.value; sitzungMerken(); }
+      } else if (el.id === 'sz-km' && sitzung.lauf) {
+        sitzung.lauf.km = el.value; sitzungMerken();
+      } else if (el.id === 'sz-dauer' && sitzung.lauf) {
+        sitzung.lauf.dauer = el.value; sitzung.lauf.dauerManuell = true; sitzungMerken();
+      }
+    });
+    bereich.addEventListener('click', function (ev) {
+      if (!sitzung) return;
+      var b = ev.target.closest('button');
+      if (!b) return;
+      if (b.dataset.haken) {
+        var t = b.dataset.haken.split(':'), s = sitzung.uebungen[+t[0]].saetze[+t[1]];
+        s.fertig = !s.fertig;
+        b.closest('.sz-satz').classList.toggle('fertig', s.fertig);
+        b.setAttribute('aria-pressed', s.fertig ? 'true' : 'false');
+        sitzung.pauseBis = s.fertig ? Date.now() + PAUSE_SEK * 1000 : sitzung.pauseBis;
+        sitzungFehler('');
+        sitzungMerken();
+        sitzungTick();
+      } else if (b.dataset.satzPlus) {
+        var u = sitzung.uebungen[+b.dataset.satzPlus], letzt = u.saetze[u.saetze.length - 1];
+        u.saetze.push({ wdh: letzt ? letzt.wdh : '', gewicht: letzt ? letzt.gewicht : '', fertig: false });
+        sitzungMerken();
+        zeichneSitzung();
+      } else if (b.dataset.szEntfernen) {
+        var i = +b.dataset.szEntfernen;
+        frage(sitzung.uebungen[i].name + ' aus diesem Training entfernen?', 'Entfernen').then(function (ja) {
+          if (!ja || !sitzung) return;
+          sitzung.uebungen.splice(i, 1);
+          sitzungMerken();
+          zeichneSitzung();
+        });
+      } else if (b.id === 'sz-neu-knopf') {
+        var feld = $('#sz-neu'), name = feld.value.trim().replace(/\s+/g, ' ');
+        if (!name) { feld.focus(); return; }
+        sitzung.uebungen.push(sitzungUebung(name));
+        feld.value = '';
+        sitzungMerken();
+        zeichneSitzung();
+      } else if (b.id === 'sz-pause-weiter') {
+        sitzung.pauseBis = null;
+        sitzungMerken();
+        sitzungTick();
+      } else if (b.id === 'sz-lauf-knopf') {
+        var l = sitzung.lauf;
+        if (l.seit) { l.basis += Date.now() - l.seit; l.seit = null; } else { l.seit = Date.now(); }
+        sitzungMerken();
+        sitzungTick();
+      } else if (b.id === 'sz-beenden') {
+        sitzungBeenden();
+      } else if (b.id === 'sz-abbrechen') {
+        frage('Training abbrechen? Nichts davon wird gespeichert.', 'Abbrechen').then(function (ja) {
+          if (!ja) return;
+          sitzungSchliessen();
+          zeigeTab('eintragen');
+        });
+      }
+    });
+    $('#sz-neu').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); $('#sz-neu-knopf').click(); }
+    });
+    $('#sitzung-banner-knopf').addEventListener('click', function () { zeigeTab('sitzung'); });
+
+    // "Starten" an geplanten Tagen
+    document.addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-plan-start]');
+      if (!b) return;
+      var t = geplantAm(b.dataset.planStart);
+      if (t) trainingStarten(t.titel, t.art, t);
+    });
+    // Ohne Plan: Training mit gewähltem Namen starten
+    $('#kraft-starten').addEventListener('click', function () {
+      trainingStarten(trainingAusFeld('kraft'), 'kraft', null);
+    });
+    $('#lauf-starten').addEventListener('click', function () {
+      trainingStarten(trainingAusFeld('lauf'), 'lauf', null);
+    });
+  }
+
+  function startKnopf(t) {
+    return t.art !== 'ruhe' && t.datum >= heute()
+      ? '<button type="button" class="knopf-klein plan-start" data-plan-start="' + esc(t.datum) + '">Starten</button>' : '';
+  }
+
+  /* ==========================================================
+     Strava: Läufe über die Strava-Verbindung des eigenen
+     Claude-Kontos holen und übernehmen. Übernommene Läufe tragen
+     die Strava-Kennung (Feld "strava", Eintrag "l_strava_<id>"),
+     damit nichts doppelt hineinkommt.
+     ========================================================== */
+
+  var STRAVA = 'Strava';
+  var strava = { mcp: null, geprueft: false, liste: null, laedt: false, fehler: '' };
+
+  function stravaFehlertext(e) {
+    var c = e && e.code;
+    if (c === 'server_not_connected' || c === 'server_not_found') return 'Strava ist in deinem Claude-Konto noch nicht verbunden. In Claude unter Einstellungen, Konnektoren, Strava hinzufügen und danach erneut tippen.';
+    if (c === 'needs_reauth') return 'Die Strava-Verbindung ist abgelaufen. Bitte Strava in den Claude-Einstellungen unter Konnektoren neu verbinden.';
+    if (c === 'not_in_manifest' || c === 'approval_required') return 'Der Zugriff auf Strava wurde für diese App nicht erlaubt. Tippe erneut und erlaube ihn, wenn Claude fragt.';
+    if (c === 'selection_required') return 'Du hast mehrere Strava-Verbindungen. Bitte wähle in Claude eine aus und tippe erneut.';
+    if (c === 'blocked_by_policy') return 'Strava ist für dein Konto gesperrt.';
+    if (c === 'not_granted' || c === 'capability_disabled' || c === 'capability_removed') return 'Strava ist hier nicht verfügbar.';
+    return 'Strava ist gerade nicht erreichbar. Bitte später noch einmal versuchen.';
+  }
+
+  // Strava-Antwort in Läufe der App umwandeln
+  function stravaAbbilden(r) {
+    var p = r && r.payload;
+    var acts = p && Array.isArray(p.activities) ? p.activities : [];
+    return acts.map(function (a) {
+      var s = a && a.summary || {};
+      var datum = typeof a.start_local === 'string' ? a.start_local.slice(0, 10) : '';
+      var km = Number(s.distance) / 1000, min = Number(s.moving_time || s.elapsed_time) / 60;
+      return {
+        id: String(a.id || ''), name: typeof a.name === 'string' ? a.name.slice(0, 80) : 'Lauf',
+        datum: datum, km: km, minuten: min
+      };
+    }).filter(function (a) { return /^\d{1,30}$/.test(a.id) && istDatum(a.datum) && a.km > 0 && a.km < 1000 && a.minuten > 0; });
+  }
+
+  function stravaAbrufen(eingabe) {
+    var e = { sport_types: ['Run', 'TrailRun', 'VirtualRun'], first: 30 };
+    if (eingabe && eingabe.ab) e.start_date_min = eingabe.ab + 'T00:00:00';
+    return strava.mcp.callTool(STRAVA, 'search_activities', e, { cache: false }).then(stravaAbbilden);
+  }
+
+  /* ---------- Automatisch übernehmen ----------
+     Einstellung je Person in data/users/<id>/strava: {auto, ab}.
+     Neue Läufe ab dem Datum "ab" werden beim Öffnen übernommen. */
+
+  var STRAVA_ABSTAND_MS = 10 * 60 * 1000;
+
+  function stravaAbonnieren() {
+    coachDoc('strava').onSnapshot(function (d) {
+      strava.einst = d.exists ? d.data() : null;
+      strava.einstGeladen = true;
+      zeichneStrava();
+      stravaAutoPruefen();
+    }, function () {});
+  }
+
+  function stravaEinstSetzen(auto) {
+    var neu = { auto: !!auto, ab: (strava.einst && istDatum(strava.einst.ab)) ? strava.einst.ab : heute() };
+    strava.einst = neu;
+    cloudAuftrag(function () { return coachDoc('strava').set(neu); });
+    zeichneStrava();
+  }
+
+  function stravaAutoPruefen(erzwingen) {
+    if (!strava.mcp || !cloud.aktiv || !cloud.bereit || !strava.einstGeladen || strava.laedt) return;
+    // Erstes Mal: automatisch einschalten, ab heute
+    if (!strava.einst) { stravaEinstSetzen(true); return; }
+    if (!strava.einst.auto) return;
+    if (!erzwingen && Date.now() - (strava.letzteAuto || 0) < STRAVA_ABSTAND_MS) return;
+    strava.letzteAuto = Date.now();
+    var ab = istDatum(strava.einst.ab) ? strava.einst.ab : heute();
+    stravaAbrufen({ ab: ab }).then(function (liste) {
+      var neu = liste.filter(function (a) { return a.datum >= ab && !stravaUebernommen(a.id); });
+      if (neu.length) stravaUebernehmen(neu.map(function (a) { return a.id; }), neu, true);
+    }, function (e) {
+      // Still bleiben; die Karte zeigt den Grund, wenn man sie öffnet
+      strava.fehler = stravaFehlertext(e);
+      zeichneStrava();
+    });
+  }
+
+  function stravaHolen() {
+    if (!strava.mcp || strava.laedt) return;
+    strava.laedt = true;
+    strava.fehler = '';
+    zeichneStrava();
+    stravaAbrufen(null)
+      .then(function (liste) {
+        strava.liste = liste;
+      }, function (e) {
+        strava.fehler = stravaFehlertext(e);
+      }).then(function () {
+        strava.laedt = false;
+        zeichneStrava();
+      });
+  }
+
+  function stravaUebernommen(id) {
+    return daten.laeufe.some(function (l) { return l.strava === id || l.id === 'l_strava_' + id; });
+  }
+
+  function stravaUebernehmen(ids, quelle, automatisch) {
+    var neu = (quelle || strava.liste || []).filter(function (a) { return ids.indexOf(a.id) >= 0 && !stravaUebernommen(a.id); });
+    if (!neu.length) return;
+    var basis = Date.now();
+    aendern(function (d) {
+      neu.forEach(function (a, i) {
+        var e = {
+          id: 'l_strava_' + a.id, strava: a.id, datum: a.datum,
+          km: Math.round(a.km * 1000) / 1000, minuten: Math.round(a.minuten * 1000) / 1000, erstellt: basis + i
+        };
+        // Geplanter Lauf an diesem Tag: dessen Namen übernehmen
+        var plan = geplantAm(a.datum);
+        if (plan && (plan.art === 'lauf' || plan.art === 'kombi')) e.training = plan.titel;
+        d.laeufe.push(e);
+      });
+    });
+    toast(automatisch
+      ? (neu.length === 1 ? '1 neuer Lauf von Strava übernommen' : neu.length + ' neue Läufe von Strava übernommen')
+      : (neu.length === 1 ? 'Lauf übernommen' : neu.length + ' Läufe übernommen'));
+    zeichneStrava();
+  }
+
+  function zeichneStrava() {
+    var karte = $('#strava-karte');
+    if (!karte) return;
+    var verfuegbar = IM_CLAUDE && (strava.mcp || !strava.geprueft);
+    $('#strava-holen').hidden = !verfuegbar;
+    $('#strava-holen').disabled = strava.laedt;
+    $('#strava-holen').textContent = strava.laedt ? 'Lade Läufe von Strava …' : strava.liste ? 'Neu laden' : 'Läufe von Strava holen';
+    $('#strava-nicht').hidden = verfuegbar;
+    var autoZeile = $('#strava-auto-zeile');
+    autoZeile.hidden = !verfuegbar || !cloud.aktiv || !strava.einstGeladen;
+    $('#strava-auto').checked = !!(strava.einst && strava.einst.auto);
+    $('#strava-auto-info').textContent = strava.einst && strava.einst.auto && istDatum(strava.einst.ab)
+      ? 'Übernimmt beim Öffnen der App neue Läufe ab ' + fmtDatum(strava.einst.ab) + '.' : '';
+    var status = $('#strava-status');
+    status.textContent = strava.fehler;
+    status.hidden = !strava.fehler;
+    var ul = $('#strava-liste');
+    if (!strava.liste) { ul.innerHTML = ''; $('#strava-alle').hidden = true; return; }
+    if (!strava.liste.length) {
+      ul.innerHTML = '<li class="leer-liste">Bei Strava sind keine Läufe zu finden.</li>';
+      $('#strava-alle').hidden = true;
+      return;
+    }
+    var offen = strava.liste.filter(function (a) { return !stravaUebernommen(a.id); });
+    $('#strava-alle').hidden = offen.length < 2;
+    $('#strava-alle').textContent = 'Alle neuen übernehmen (' + offen.length + ')';
+    ul.innerHTML = strava.liste.map(function (a) {
+      var drin = stravaUebernommen(a.id);
+      var selberTag = !drin && daten.laeufe.some(function (l) { return l.datum === a.datum && !l.strava; });
+      return '<li class="strava-lauf' + (drin ? ' drin' : '') + '">' +
+        '<div class="strava-text"><strong>' + esc(a.name) + '</strong>' +
+        '<span class="zahl">' + esc(fmtDatumListe(a.datum)) + ' · ' + fz(a.km, 2) + ' km · ' + fmtDauer(a.minuten) + ' · ' + fmtPace(a.minuten / a.km) + ' min/km</span>' +
+        (selberTag ? '<span class="hinweis-klein">An diesem Tag ist schon ein Lauf eingetragen.</span>' : '') +
+        '</div>' +
+        (drin ? '<span class="plan-ok">übernommen</span>'
+          : '<button type="button" class="knopf-klein plan-start" data-strava-id="' + esc(a.id) + '">Übernehmen</button>') +
+        '</li>';
+    }).join('');
+  }
+
+  function stravaVerbinden() {
+    $('#strava-holen').addEventListener('click', stravaHolen);
+    $('#strava-auto').addEventListener('change', function (ev) {
+      stravaEinstSetzen(ev.target.checked);
+      if (ev.target.checked) stravaAutoPruefen(true);
+    });
+    // Beim Zurückwechseln in die App erneut nachsehen (höchstens alle 10 Minuten)
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') stravaAutoPruefen();
+    });
+    $('#strava-alle').addEventListener('click', function () {
+      stravaUebernehmen((strava.liste || []).map(function (a) { return a.id; }));
+    });
+    $('#strava-liste').addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-strava-id]');
+      if (b) stravaUebernehmen([b.dataset.stravaId]);
     });
   }
 
@@ -1428,6 +3118,43 @@
       satzKopf();
       aktualisiereKraftVorschau();
     });
+    // Trainingsname: Knöpfe, eigenes Feld, Datumswechsel
+    ['kraft', 'lauf'].forEach(function (art) {
+      var form = formVon(art);
+      $('#training-chips-' + art).addEventListener('click', function (ev) {
+        var b = ev.target.closest('[data-training]');
+        if (!b) return;
+        var feld = form.elements.training;
+        trainingManuell[art] = true;
+        // Erneutes Antippen hebt die Auswahl auf
+        feld.value = trSchluessel(feld.value) === trSchluessel(b.dataset.training) ? '' : b.dataset.training;
+        zeichneTraining(art);
+      });
+      form.elements.training.addEventListener('input', function () {
+        trainingManuell[art] = true;
+        zeichneTraining(art);
+      });
+      form.elements.datum.addEventListener('change', function () {
+        trainingManuell[art] = false;
+        form.elements.training.value = '';
+        zeichneTraining(art);
+      });
+    });
+    $('#form-lauf').elements.km.addEventListener('input', zeichneVergleichLauf);
+    $('#form-lauf').elements.minuten.addEventListener('input', zeichneVergleichLauf);
+    // Übung aus dem letzten Training übernehmen
+    $('#vergleich-kraft-inhalt').addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-vorlage]');
+      var r = b && vergleichVorlagen[b.dataset.vorlage];
+      if (!r) return;
+      $('#form-kraft').elements.uebung.value = r.name;
+      uebernehmeSaetze(r.saetze);
+      zeigeFehler('kraft', '');
+      zeichneVorschlaege();
+      $('#form-kraft').elements.uebung.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast('Werte vom letzten Mal übernommen');
+    });
+
     $('#satz-zuruecksetzen').addEventListener('click', function () {
       satzZeilen.forEach(function (z) { z.wdhManuell = false; z.gewichtManuell = false; });
       satzZeilenZeichnen();
@@ -1475,7 +3202,50 @@
     $('#woche-vor').addEventListener('click', function () { wocheBlaettern(1); });
     $('#woche-heute').addEventListener('click', function () {
       ansicht.wocheStart = wochenStart(new Date());
+      ansicht.tagAuswahl = null;
       zeichneWoche();
+    });
+    // Tag antippen: Tagesansicht; nochmal antippen: ganze Woche
+    $('#woche-tage').addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-tag]');
+      if (!b) return;
+      ansicht.tagAuswahl = ansicht.tagAuswahl === b.dataset.tag ? null : b.dataset.tag;
+      zeichneWoche();
+    });
+    $('#woche-alle').addEventListener('click', function () {
+      ansicht.tagAuswahl = null;
+      zeichneWoche();
+    });
+    $('#tag-eintragen').addEventListener('click', tagEintragen);
+
+    // Plan selbst ändern: "Ändern" in Woche, Tagesansicht und Coach
+    document.addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-plan-aendern]');
+      if (b) planDialogOeffnen(b.dataset.planAendern);
+    });
+    $('#tag-plan-neu').addEventListener('click', function () { planDialogOeffnen(ansicht.tagAuswahl); });
+    $('#plan-arten').addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-planart]');
+      if (!b) return;
+      planBearbeitung.art = b.dataset.planart;
+      var titel = $('#form-plan').elements.titel;
+      if (planBearbeitung.art === 'ruhe' && !titel.value.trim()) titel.value = 'Ruhetag';
+      planArtZeigen();
+    });
+    $('#form-plan').addEventListener('submit', planDialogSpeichern);
+    $('#plan-dialog-abbrechen').addEventListener('click', planDialogSchliessen);
+    $('#plan-dialog').addEventListener('click', function (ev) { if (ev.target.id === 'plan-dialog') planDialogSchliessen(); });
+    $('#plan-dialog-entfernen').addEventListener('click', function () {
+      var datum = planBearbeitung.datum;
+      planDialogSchliessen();
+      frage('Plan für ' + fmtDatumListe(datum) + ' entfernen?', 'Entfernen').then(function (ja) {
+        if (!ja) return;
+        planTagSetzen(datum, null);
+        toast('Plan entfernt');
+      });
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !$('#plan-dialog').hidden) planDialogSchliessen();
     });
     // Wischen zwischen Wochen
     var wischX = null, wischY = null;
@@ -1502,7 +3272,7 @@
     $('#export-teilen').addEventListener('click', exportTeilen);
     $('#import-zusammen').addEventListener('click', function () { importAusfuehren(false); });
     $('#import-ersetzen').addEventListener('click', function () { importAusfuehren(true); });
-    if (navigator.clipboard && navigator.clipboard.readText) {
+    if (!IM_CLAUDE && navigator.clipboard && navigator.clipboard.readText) {
       $('#import-einfuegen').hidden = false;
       $('#import-einfuegen').addEventListener('click', function () {
         navigator.clipboard.readText().then(function (t) {
@@ -1527,7 +3297,7 @@
     var letzterTag = heute();
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState !== 'visible') return;
-      if (server.bekannt) abgleich();
+      if (server.bekannt && !IM_CLAUDE) abgleich();
       var h = heute();
       if (h !== letzterTag) {
         $$('input[type="date"]').forEach(function (i) { if (i.value === letzterTag) i.value = h; });
@@ -1543,16 +3313,75 @@
 
   function start() {
     laden();
+    coachLaden();
+    sitzungLaden();
     zeichneDesigns();
     var h = heute();
     $$('input[type="date"]').forEach(function (i) { i.value = h; });
     verbinden();
+    coachVerbinden();
+    sitzungVerbinden();
+    stravaVerbinden();
+    if (sitzung) { zeichneSitzung(); sitzungTaktStarten(); }
     setzeArt('kraft');
     zeigeTab('eintragen');
 
     // Speicher möglichst vor automatischem Löschen schützen (wo unterstützt)
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist().catch(function () {});
+    }
+
+    if (IM_CLAUDE) {
+      // Als Seite in Claude: Datenbank im Claude-Account nutzen
+      syncHinweis('Verbinde mit deinem Claude-Account …');
+      Promise.all([window.claude.use('db'), window.claude.use('user')]).then(function (r) {
+        var db = r[0], user = r[1];
+        if (!db || !user) { syncHinweis(''); statusZeichnen(); return; }
+        return user.id().then(function (uid) {
+          if (uid) cloudStart(db, uid);
+          else { syncHinweis('Melde dich bei Claude an, damit deine Einträge gespeichert werden.'); statusZeichnen(); }
+        });
+      }).catch(function () { syncHinweis(''); });
+      // Auf dem Mac: Knopf zum Installieren als eigene App
+      window.claude.use('sample').then(function (s) {
+        coach.sample = s;
+        coach.geprueft = true;
+        if (ansicht.tab === 'coach') zeichneCoach();
+        // Darf der Coach Werkzeuge nutzen (Daten in der App zeigen)?
+        if (s && s.limits) s.limits().then(function (l) { coach.werkzeuge = !!(l && l.tools); }, function () {});
+      }, function () { coach.geprueft = true; });
+      // Sprechen (nur Mac-App und Chrome) und Vorlesen
+      window.claude.use('dictation').then(function (d) { if (d) mikroEinrichten(d); }, function () {});
+      window.claude.use('tts').then(function (t) {
+        if (!t) return;
+        coach.tts = t;
+        $('#vorlesen-zeile').hidden = false;
+        $('#vorlesen').checked = einst.vorlesen === true;
+        t.onState(function (e) {
+          coach.spricht = e.state === 'speaking' || e.state === 'paused';
+          $('#coach-stopp').hidden = !coach.laeuft && !coach.spricht;
+        });
+      }, function () {});
+      window.claude.use('mcp').then(function (m) {
+        strava.mcp = m;
+        strava.geprueft = true;
+        zeichneStrava();
+        stravaAutoPruefen();
+      }, function () { strava.geprueft = true; zeichneStrava(); });
+      window.claude.use('desktop').then(function (desktop) {
+        if (!desktop || !desktop.install) return;
+        return desktop.install.state().then(function (s) {
+          if (s !== 'available') return;
+          var b = $('#als-app');
+          b.hidden = false;
+          b.onclick = function () {
+            desktop.install.request().then(function (r) {
+              if (r === 'installed') toast('Wird als App installiert');
+            }, function () {});
+          };
+        });
+      }).catch(function () {});
+      return;
     }
 
     // Mac-Server suchen; wenn vorhanden, regelmäßig abgleichen

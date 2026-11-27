@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="de" data-theme="klar">
+<html lang="de" data-design="klar">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -19,8 +19,8 @@
   (function () {
     try {
       var e = JSON.parse(localStorage.getItem('training.einstellungen') || '{}');
-      if (['klar', 'neon', 'kontrast', 'natur'].indexOf(e.design) >= 0) {
-        document.documentElement.setAttribute('data-theme', e.design);
+      if (['klar', 'natur'].indexOf(e.design) >= 0) {
+        document.documentElement.setAttribute('data-design', e.design);
       }
     } catch (err) {}
   })();
@@ -32,6 +32,11 @@
   <h1 id="titel">Eintragen</h1>
 </header>
 
+<p id="sync-hinweis" class="sync-hinweis" role="status" hidden></p>
+<div id="sitzung-banner" class="sitzung-banner" hidden>
+  <span id="sitzung-banner-text"></span>
+  <button type="button" id="sitzung-banner-knopf" class="knopf-klein">Fortsetzen</button>
+</div>
 <div id="warnung" class="warnung" role="alert" hidden>
   <p id="warnung-text"></p>
   <button type="button" id="warnung-zu" class="knopf-klein">Ausblenden</button>
@@ -51,6 +56,19 @@
         <span>Datum</span>
         <input type="date" name="datum" required>
       </label>
+      <div class="feld">
+        <span id="training-label-kraft">Training</span>
+        <div id="training-chips-kraft" class="chips training-chips" role="group" aria-labelledby="training-label-kraft"></div>
+        <input type="text" name="training" placeholder="Oder eigener Name, z. B. Push A" maxlength="40" autocapitalize="sentences" autocorrect="off" spellcheck="false" aria-labelledby="training-label-kraft">
+      </div>
+      <button type="button" id="kraft-starten" class="knopf-zweit start-knopf">Training starten</button>
+      <details id="vergleich-kraft" class="vergleich" open hidden>
+        <summary>
+          <span id="vergleich-kraft-titel">Letztes Mal</span>
+          <svg class="pfeil" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </summary>
+        <div id="vergleich-kraft-inhalt" class="vergleich-inhalt"></div>
+      </details>
       <label class="feld">
         <span>Übung</span>
         <input type="text" name="uebung" list="uebungen-liste" placeholder="z. B. Kniebeuge" autocapitalize="sentences" autocorrect="off" spellcheck="false" maxlength="60" required>
@@ -95,6 +113,19 @@
         <span>Datum</span>
         <input type="date" name="datum" required>
       </label>
+      <div class="feld">
+        <span id="training-label-lauf">Training</span>
+        <div id="training-chips-lauf" class="chips training-chips" role="group" aria-labelledby="training-label-lauf"></div>
+        <input type="text" name="training" placeholder="Oder eigener Name, z. B. Bergläufe" maxlength="40" autocapitalize="sentences" autocorrect="off" spellcheck="false" aria-labelledby="training-label-lauf">
+      </div>
+      <button type="button" id="lauf-starten" class="knopf-zweit start-knopf">Lauf mit Stoppuhr starten</button>
+      <details id="vergleich-lauf" class="vergleich" open hidden>
+        <summary>
+          <span id="vergleich-lauf-titel">Letztes Mal</span>
+          <svg class="pfeil" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </summary>
+        <div id="vergleich-lauf-inhalt" class="vergleich-inhalt"></div>
+      </details>
       <div class="reihe2">
         <label class="feld">
           <span>Distanz km</span>
@@ -112,6 +143,23 @@
       <p class="fehler" data-fehler-fuer="lauf" hidden></p>
       <button type="submit" class="knopf-haupt">Speichern</button>
     </form>
+
+    <div id="strava-karte" class="karte strava-karte" hidden>
+      <div class="karte-kopf">
+        <h2>Von Strava</h2>
+        <span class="hinweis-klein">z. B. Läufe von der Garmin-Uhr</span>
+      </div>
+      <button type="button" id="strava-holen" class="knopf-zweit">Läufe von Strava holen</button>
+      <label id="strava-auto-zeile" class="vorlesen-zeile" hidden>
+        <input type="checkbox" id="strava-auto">
+        <span>Neue Läufe automatisch übernehmen</span>
+      </label>
+      <p id="strava-auto-info" class="hinweis-klein"></p>
+      <p id="strava-nicht" class="hinweis-klein" hidden>Strava ist hier nicht verfügbar. Das ist der Fall, wenn Claude Verbindungen in dieser Ansicht nicht anbietet oder dir die App von jemand anderem geteilt wurde. Öffne die App in der Claude-App auf dem Mac oder im Browser.</p>
+      <p id="strava-status" class="fehler" hidden></p>
+      <ul id="strava-liste" class="strava-liste"></ul>
+      <button type="button" id="strava-alle" class="knopf-haupt" hidden>Alle neuen übernehmen</button>
+    </div>
 
     <h2 class="abschnitt">Letzte Einträge</h2>
     <ul id="liste" class="liste"></ul>
@@ -182,6 +230,7 @@
     <div class="legende">
       <span><i class="mk mk-kraft"></i>Kraft</span>
       <span><i class="mk mk-lauf"></i>Laufen</span>
+      <span><i class="mk mk-plan mk-kraft"></i>Geplant</span>
     </div>
 
     <div class="summen">
@@ -191,11 +240,146 @@
       <div class="summe karte"><span>Volumen kg</span><strong id="s-volumen" class="zahl">0</strong></div>
     </div>
 
-    <h2 class="abschnitt">Einträge dieser Woche</h2>
+    <div class="woche-liste-kopf">
+      <h2 id="woche-liste-titel" class="abschnitt">Einträge dieser Woche</h2>
+      <button type="button" id="woche-alle" class="knopf-klein" hidden>Ganze Woche zeigen</button>
+    </div>
+    <div id="tag-aktionen" class="tag-aktionen" hidden>
+      <div id="tag-plan" class="tag-plan" hidden></div>
+      <button type="button" id="tag-plan-neu" class="knopf-zweit" hidden>Plan hinzufügen</button>
+      <button type="button" id="tag-eintragen" class="knopf-zweit">Training nachtragen</button>
+    </div>
     <ul id="woche-liste" class="liste"></ul>
   </section>
 
-  <!-- EINSTELLUNGEN -->
+<!-- TRAINING LÄUFT -->
+<section id="tab-sitzung" class="tab" hidden>
+  <div class="karte sz-kopf">
+    <div class="sz-kopf-text">
+      <strong id="sz-titel"></strong>
+      <span id="sz-details" class="hinweis-klein"></span>
+    </div>
+    <span id="sz-uhr" class="zahl sz-uhr" aria-label="Trainingsdauer">0:00</span>
+  </div>
+  <div id="sz-pause" class="sz-pause" role="status" hidden>
+    <span id="sz-pause-text">Pause</span>
+    <button type="button" id="sz-pause-weiter" class="knopf-klein">Weiter</button>
+  </div>
+  <p id="sz-leer" class="hinweis-klein sz-leer">Noch keine Übungen. Füge unten die erste hinzu.</p>
+  <div id="sz-uebungen"></div>
+
+  <div id="sz-lauf" class="karte sz-lauf" hidden>
+    <div class="karte-kopf"><h2>Lauf</h2><span id="sz-lauf-ziel" class="hinweis-klein"></span></div>
+    <div id="sz-lauf-uhr" class="zahl sz-lauf-uhr">0:00</div>
+    <button type="button" id="sz-lauf-knopf" class="knopf-haupt">Lauf starten</button>
+    <div class="reihe2">
+      <label class="feld">
+        <span>Distanz km</span>
+        <input type="text" id="sz-km" inputmode="decimal" placeholder="0,0">
+      </label>
+      <label class="feld">
+        <span>Dauer</span>
+        <input type="text" id="sz-dauer" inputmode="decimal" placeholder="mm:ss">
+      </label>
+    </div>
+  </div>
+
+  <div class="karte sz-neu">
+    <label class="feld">
+      <span>Übung hinzufügen</span>
+      <input type="text" id="sz-neu" list="uebungen-liste" maxlength="60" placeholder="z. B. Butterfly" autocapitalize="sentences" autocorrect="off" spellcheck="false">
+    </label>
+    <button type="button" id="sz-neu-knopf" class="knopf-zweit">Hinzufügen</button>
+  </div>
+
+  <p id="sz-fehler" class="fehler" hidden></p>
+  <div class="sz-aktionen">
+    <button type="button" id="sz-beenden" class="knopf-haupt">Training beenden und speichern</button>
+    <button type="button" id="sz-abbrechen" class="knopf-zweit">Abbrechen</button>
+  </div>
+  <p class="hinweis-klein">Gespeichert werden nur abgehakte Sätze. Nach jedem Satz läuft eine Pause von 90 Sekunden.</p>
+</section>
+
+<!-- COACH -->
+<section id="tab-coach" class="tab" hidden>
+  <p id="coach-nicht" class="leer" hidden>Der Coach ist nur in der Version in deinem Claude-Account verfügbar.</p>
+  <div id="coach-bereich">
+    <div class="karte">
+      <div class="karte-kopf">
+        <h2>Dein Ziel</h2>
+        <button type="button" id="ziel-bearbeiten" class="knopf-klein">Ändern</button>
+      </div>
+      <p id="ziel-text" class="ziel-text"></p>
+      <form id="form-ziel" class="formular ziel-formular" novalidate autocomplete="off" hidden>
+        <label class="feld">
+          <span>Ziel</span>
+          <input type="text" name="ziel" maxlength="80" placeholder="z. B. Halbmarathon unter 2 Stunden">
+        </label>
+        <div class="reihe2">
+          <label class="feld">
+            <span>Wettkampf am</span>
+            <input type="date" name="datum">
+          </label>
+          <label class="feld">
+            <span>Zielzeit</span>
+            <input type="text" name="zeit" inputmode="decimal" placeholder="1:59:00">
+          </label>
+        </div>
+        <div class="reihe2">
+          <label class="feld">
+            <span>Lauftage pro Woche</span>
+            <input type="text" name="lauftage" inputmode="numeric" pattern="[0-9]*" placeholder="3">
+          </label>
+          <label class="feld">
+            <span>Krafttage pro Woche</span>
+            <input type="text" name="krafttage" inputmode="numeric" pattern="[0-9]*" placeholder="2">
+          </label>
+        </div>
+        <label class="feld">
+          <span>Hinweise für den Coach</span>
+          <textarea name="hinweise" rows="3" maxlength="500" placeholder="z. B. Knie empfindlich, montags keine Zeit, Studio mit Geräten"></textarea>
+        </label>
+        <p id="ziel-fehler" class="fehler" hidden></p>
+        <button type="submit" class="knopf-haupt">Ziel speichern</button>
+      </form>
+    </div>
+
+    <div class="karte">
+      <div class="karte-kopf">
+        <h2>Wochenplan</h2>
+        <span id="plan-stand" class="hinweis-klein"></span>
+      </div>
+      <div id="plan"></div>
+      <button type="button" id="plan-erstellen" class="knopf-haupt">Plan für die nächsten 7 Tage erstellen</button>
+      <p id="plan-status" class="hinweis-klein" hidden></p>
+    </div>
+
+    <div class="karte">
+      <div class="karte-kopf">
+        <h2>Frag deinen Coach</h2>
+      </div>
+      <div id="coach-fragen" class="chips"></div>
+      <div id="chat" class="chat" aria-live="polite" hidden></div>
+      <form id="form-frage" class="frage-zeile" novalidate autocomplete="off">
+        <textarea name="frage" rows="2" maxlength="1000" aria-label="Deine Frage an den Coach" placeholder="z. B. Wie schnell soll ich meine langen Läufe laufen?"></textarea>
+        <button type="button" id="mikro" class="knopf-icon mikro" aria-label="Frage sprechen" aria-pressed="false" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
+        </button>
+        <button type="submit" id="frage-senden" class="knopf-haupt">Fragen</button>
+      </form>
+      <p id="mikro-status" class="mikro-status" hidden>Ich höre zu. Tippe noch einmal auf das Mikrofon, um die Frage zu senden.</p>
+      <p id="mikro-hinweis" class="hinweis-klein">Sprechen: Tippe ins Fragefeld und nutze die Mikrofon-Taste deiner Tastatur. In der Claude-App auf dem Mac gibt es dafür einen eigenen Knopf.</p>
+      <label id="vorlesen-zeile" class="vorlesen-zeile" hidden>
+        <input type="checkbox" id="vorlesen">
+        <span>Antworten immer vorlesen</span>
+      </label>
+      <button type="button" id="coach-stopp" class="knopf-zweit klein" hidden>Stopp</button>
+      <p class="hinweis-klein">Der Coach ist Claude und kennt alle deine Einträge. Seine Pläne sind Vorschläge: Mit „Ändern“ bestimmst du selbst. Jede Anfrage zählt zu deiner Claude-Nutzung. Kein Ersatz für ärztlichen Rat: Bei Schmerzen pausieren und abklären lassen.</p>
+    </div>
+  </div>
+</section>
+
+<!-- EINSTELLUNGEN -->
   <section id="tab-einstellungen" class="tab" hidden>
     <h2 class="abschnitt">Design</h2>
     <div id="designs" class="designs"></div>
@@ -209,12 +393,14 @@
     <div class="karte text">
       <p id="bestand" class="bestand"></p>
       <p id="letzte-sicherung" class="hinweis-klein"></p>
-      <p><strong>Getrennte Speicher:</strong> Safari und die App auf dem Home-Bildschirm speichern getrennt. Daten aus Safari sind in der App zunächst nicht vorhanden. Übertragen: in Safari exportieren und kopieren, in der App einfügen und importieren.</p>
-      <p><strong>Regelmäßig sichern:</strong> Safari kann Website-Daten löschen, wenn die Seite länger nicht genutzt wird. Sichere deshalb etwa einmal pro Woche, zum Beispiel in die Notizen-App.</p>
+      <p id="hinweis-claude" hidden><strong>Immer aktuell:</strong> Alle Geräte, auf denen du mit deinem Claude-Account angemeldet bist, zeigen dieselben Einträge. Eine Sicherung als Text ist trotzdem ab und zu sinnvoll.</p>
+      <p id="hinweis-geraet"><strong>Getrennte Speicher:</strong> Safari und die App auf dem Home-Bildschirm speichern getrennt. Daten aus Safari sind in der App zunächst nicht vorhanden. Übertragen: in Safari exportieren und kopieren, in der App einfügen und importieren.</p>
+      <p id="hinweis-sichern"><strong>Regelmäßig sichern:</strong> Safari kann Website-Daten löschen, wenn die Seite länger nicht genutzt wird. Sichere deshalb etwa einmal pro Woche, zum Beispiel in die Notizen-App.</p>
     </div>
 
     <div class="karte">
-      <div class="karte-kopf"><h2>Export</h2></div>
+      <div class="karte-kopf"><h2>Sicherung erstellen</h2></div>
+      <p class="hinweis-klein erklaerung">Macht aus allen Einträgen einen Text, den du kopieren und zum Beispiel in der Notizen-App aufbewahren kannst. So hast du eine eigene Kopie, falls einmal etwas verloren geht.</p>
       <button type="button" id="export-start" class="knopf-haupt">Daten als Text erzeugen</button>
       <div id="export-bereich" hidden>
         <textarea id="export-text" class="textfeld" readonly rows="5" aria-label="Exportierte Daten"></textarea>
@@ -226,7 +412,8 @@
     </div>
 
     <div class="karte">
-      <div class="karte-kopf"><h2>Import</h2></div>
+      <div class="karte-kopf"><h2>Einträge übernehmen</h2></div>
+      <p class="hinweis-klein erklaerung">Holt Einträge aus so einem Text zurück, zum Beispiel aus einer Sicherung oder aus der alten iPhone-App. Text einfügen, dann „Zusammenführen“: Neue Einträge kommen dazu, vorhandene bleiben.</p>
       <textarea id="import-text" class="textfeld" rows="5" placeholder="Exportierten Text hier einfügen" aria-label="Daten zum Import" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
       <button type="button" id="import-einfuegen" class="knopf-zweit" hidden>Aus Zwischenablage einfügen</button>
       <div class="reihe2">
@@ -237,13 +424,24 @@
       <p id="import-ergebnis" class="ergebnis" hidden></p>
     </div>
 
+    <h2 class="abschnitt">Mit anderen nutzen</h2>
+    <div class="karte text" id="teilen-karte">
+      <p>Jede Person hat ihren eigenen, privaten Bereich: eigene Einträge, eigenes Ziel, eigener Plan. Niemand sieht die Daten der anderen.</p>
+      <p><strong>Jemanden einladen:</strong> In Claude bei dieser App auf <strong>Teilen</strong> tippen und die Person per E-Mail als <strong>Bearbeiter</strong> einladen. Sie braucht ein eigenes Claude-Konto, ihre Coach-Fragen zählen zu ihrer eigenen Nutzung.</p>
+      <p class="hinweis-klein">Als Bearbeiter könnte die Person auch die App selbst ändern. Lade deshalb nur Leute ein, denen du vertraust.</p>
+    </div>
+
+    <div class="karte" id="als-app-karte">
+      <button type="button" id="als-app" class="knopf-zweit" hidden>Als Mac-App installieren</button>
+    </div>
+
     <h2 class="abschnitt">Gefahrenbereich</h2>
     <div class="karte">
       <button type="button" id="alles-loeschen" class="knopf-gefahr">Alles löschen</button>
-      <p class="hinweis-klein">Löscht alle Einträge auf diesem Gerät. Das Design bleibt erhalten.</p>
+      <p id="loeschen-info" class="hinweis-klein">Löscht alle Einträge auf diesem Gerät. Das Design bleibt erhalten.</p>
     </div>
 
-    <p class="fuss">Training · Version 1 · Alle Daten bleiben auf diesem Gerät.</p>
+    <p class="fuss">Training · Version 2</p>
   </section>
 
 </main>
@@ -261,11 +459,45 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
     <span>Woche</span>
   </button>
-  <button type="button" class="tab-knopf" data-tab="einstellungen">
+<button type="button" class="tab-knopf" data-tab="coach">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 4v-4h0A1.5 1.5 0 0 1 4 14.5z"/><path d="M8.5 9.5h7M8.5 12.5h4"/></svg>
+  <span>Coach</span>
+</button>
+<button type="button" class="tab-knopf" data-tab="einstellungen">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
     <span>Einstellungen</span>
   </button>
 </nav>
+
+<div id="plan-dialog" class="dialog" hidden>
+  <form id="form-plan" class="dialog-box karte formular" novalidate autocomplete="off" role="dialog" aria-modal="true" aria-labelledby="plan-dialog-titel">
+    <h2 id="plan-dialog-titel" class="plan-dialog-titel">Plan</h2>
+    <div id="plan-arten" class="segment plan-arten" role="group" aria-label="Art">
+      <button type="button" class="segment-knopf" data-planart="kraft">Kraft</button>
+      <button type="button" class="segment-knopf" data-planart="lauf">Laufen</button>
+      <button type="button" class="segment-knopf" data-planart="kombi">Beides</button>
+      <button type="button" class="segment-knopf" data-planart="ruhe">Ruhe</button>
+    </div>
+    <label class="feld">
+      <span>Training</span>
+      <input type="text" name="titel" maxlength="40" placeholder="z. B. Push, Intervall, Ruhetag" autocapitalize="sentences">
+    </label>
+    <label class="feld" id="plan-km-feld">
+      <span>Distanz km</span>
+      <input type="text" name="km" inputmode="decimal" placeholder="optional">
+    </label>
+    <label class="feld">
+      <span>Details</span>
+      <textarea name="details" rows="3" maxlength="400" placeholder="z. B. 6 km locker oder Bankdrücken 3 × 8"></textarea>
+    </label>
+    <p id="plan-dialog-fehler" class="fehler" hidden></p>
+    <div class="reihe2">
+      <button type="button" id="plan-dialog-abbrechen" class="knopf-zweit">Abbrechen</button>
+      <button type="submit" class="knopf-haupt">Speichern</button>
+    </div>
+    <button type="button" id="plan-dialog-entfernen" class="knopf-zweit klein">Plan für diesen Tag entfernen</button>
+  </form>
+</div>
 
 <div id="dialog" class="dialog" hidden>
   <div class="dialog-box karte" role="alertdialog" aria-modal="true" aria-labelledby="dialog-text">
