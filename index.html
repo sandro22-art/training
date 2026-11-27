@@ -69,6 +69,10 @@
         </summary>
         <div id="vergleich-kraft-inhalt" class="vergleich-inhalt"></div>
       </details>
+      <div id="kraft-entwurf" class="entwurf" hidden>
+        <h3 id="kraft-entwurf-titel" class="entwurf-titel">Dieses Training</h3>
+        <ul id="kraft-entwurf-liste" class="entwurf-liste"></ul>
+      </div>
       <label class="feld">
         <span>Übung</span>
         <input type="text" name="uebung" list="uebungen-liste" placeholder="z. B. Kniebeuge" autocapitalize="sentences" autocorrect="off" spellcheck="false" maxlength="60" required>
@@ -105,7 +109,8 @@
         <span id="kraft-volumen" class="zahl"></span>
       </div>
       <p class="fehler" data-fehler-fuer="kraft" hidden></p>
-      <button type="submit" class="knopf-haupt">Speichern</button>
+      <button type="button" id="uebung-plus" class="knopf-zweit plus-knopf">+ Weitere Übung</button>
+      <button type="submit" id="kraft-speichern" class="knopf-haupt">Speichern</button>
     </form>
 
     <form id="form-lauf" class="karte formular" novalidate autocomplete="off" hidden>
@@ -155,7 +160,32 @@
         <span>Neue Läufe automatisch übernehmen</span>
       </label>
       <p id="strava-auto-info" class="hinweis-klein"></p>
-      <p id="strava-nicht" class="hinweis-klein" hidden>Strava ist hier nicht verfügbar. Das ist der Fall, wenn Claude Verbindungen in dieser Ansicht nicht anbietet oder dir die App von jemand anderem geteilt wurde. Öffne die App in der Claude-App auf dem Mac oder im Browser.</p>
+      <div id="strava-einrichten" hidden>
+        <p class="hinweis-klein">Einmalig einrichten (ca. 5 Minuten):</p>
+        <ol class="anleitung">
+          <li>Öffne strava.com/settings/api und melde dich an.</li>
+          <li>Lege eine App an: Name z. B. "Mein Training", Kategorie "Training", Website und Autorisierungs-Callback-Domain: <strong id="strava-domain"></strong></li>
+          <li>Kopiere Client-ID und Client-Secret hierher.</li>
+        </ol>
+        <form id="form-strava" novalidate autocomplete="off">
+          <label class="feld"><span>Client-ID</span><input name="clientId" inputmode="numeric" autocomplete="off"></label>
+          <label class="feld"><span>Client-Secret</span><input name="clientSecret" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+          <p id="strava-einricht-fehler" class="fehler" hidden></p>
+          <button type="submit" class="knopf-haupt">Mit Strava verbinden</button>
+        </form>
+        <div id="strava-code-zeile" hidden>
+          <p class="hinweis-klein">Hat Strava dir einen Code angezeigt? Hier einfügen:</p>
+          <label class="feld"><span>Code von Strava</span><input id="strava-code" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+          <button type="button" id="strava-code-los" class="knopf-zweit">Code übernehmen</button>
+        </div>
+      </div>
+      <div id="strava-code-box" hidden>
+        <p class="hinweis-klein">Fast fertig. Kopiere diesen Code, öffne die Training-App vom Home-Bildschirm und füge ihn unter Laufen, Von Strava ein:</p>
+        <p><strong id="strava-code-anzeige" class="zahl"></strong></p>
+        <button type="button" id="strava-code-kopieren" class="knopf-zweit">Code kopieren</button>
+      </div>
+      <button type="button" id="strava-trennen" class="knopf-klein" hidden>Strava trennen</button>
+<p id="strava-nicht" class="hinweis-klein" hidden>Strava ist hier nicht verfügbar. Das ist der Fall, wenn Claude Verbindungen in dieser Ansicht nicht anbietet oder dir die App von jemand anderem geteilt wurde. Öffne die App in der Claude-App auf dem Mac oder im Browser.</p>
       <p id="strava-status" class="fehler" hidden></p>
       <ul id="strava-liste" class="strava-liste"></ul>
       <button type="button" id="strava-alle" class="knopf-haupt" hidden>Alle neuen übernehmen</button>
@@ -302,7 +332,23 @@
 
 <!-- COACH -->
 <section id="tab-coach" class="tab" hidden>
-  <p id="coach-nicht" class="leer" hidden>Der Coach ist nur in der Version in deinem Claude-Account verfügbar.</p>
+  <p id="coach-nicht" class="leer" hidden>Der Coach ist hier gerade nicht verfügbar.</p>
+  <div id="coach-einrichten" class="karte" hidden>
+    <h2>Coach einrichten</h2>
+    <p class="hinweis-klein">Der Coach braucht einen eigenen Schlüssel von Anthropic (den Machern von Claude). Er bleibt nur auf diesem Gerät. Jede Frage kostet ein paar Cent von deinem Guthaben dort.</p>
+    <ol class="anleitung">
+      <li>Öffne console.anthropic.com und melde dich an.</li>
+      <li>Unter Billing etwas Guthaben aufladen, z. B. 5 Dollar.</li>
+      <li>Unter API Keys auf "Create Key" tippen und den Schlüssel kopieren.</li>
+      <li>Hier einfügen und speichern.</li>
+    </ol>
+    <form id="form-schluessel" novalidate autocomplete="off">
+      <label class="feld"><span>Schlüssel (beginnt mit sk-ant-)</span>
+        <input name="schluessel" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <p id="schluessel-fehler" class="fehler" hidden></p>
+      <button type="submit" class="knopf-haupt">Coach einrichten</button>
+    </form>
+  </div>
   <div id="coach-bereich">
     <div class="karte">
       <div class="karte-kopf">
@@ -368,11 +414,12 @@
         <button type="submit" id="frage-senden" class="knopf-haupt">Fragen</button>
       </form>
       <p id="mikro-status" class="mikro-status" hidden>Ich höre zu. Tippe noch einmal auf das Mikrofon, um die Frage zu senden.</p>
-      <p id="mikro-hinweis" class="hinweis-klein">Sprechen: Tippe ins Fragefeld und nutze die Mikrofon-Taste deiner Tastatur. In der Claude-App auf dem Mac gibt es dafür einen eigenen Knopf.</p>
+      <p id="mikro-hinweis" class="hinweis-klein" hidden>Mikrofon freigeben: Öffne die App vom Home-Bildschirm (nicht in Claude). Auf dem iPhone unter Einstellungen, Allgemein, Tastatur die Diktierfunktion einschalten und unter Einstellungen, Apps, Safari, Mikrofon "Fragen" wählen. Dann erneut auf das Mikrofon tippen und "Erlauben" wählen. Alternativ: ins Fragefeld tippen und die Mikrofon-Taste der Tastatur nutzen.</p>
       <label id="vorlesen-zeile" class="vorlesen-zeile" hidden>
         <input type="checkbox" id="vorlesen">
         <span>Antworten immer vorlesen</span>
       </label>
+      <button type="button" id="schluessel-weg" class="knopf-klein" hidden>Schlüssel entfernen</button>
       <button type="button" id="coach-stopp" class="knopf-zweit klein" hidden>Stopp</button>
       <p class="hinweis-klein">Der Coach ist Claude und kennt alle deine Einträge. Seine Pläne sind Vorschläge: Mit „Ändern“ bestimmst du selbst. Jede Anfrage zählt zu deiner Claude-Nutzung. Kein Ersatz für ärztlichen Rat: Bei Schmerzen pausieren und abklären lassen.</p>
     </div>

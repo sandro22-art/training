@@ -691,7 +691,7 @@
     });
     $('#form-kraft').hidden = art !== 'kraft';
     $('#form-lauf').hidden = art !== 'lauf';
-    $('#strava-karte').hidden = art !== 'lauf' || !IM_CLAUDE;
+    $('#strava-karte').hidden = art !== 'lauf';
   }
 
   function zeigeFehler(art, text, felder) {
@@ -834,9 +834,9 @@
     $('#pace-live').textContent = (km > 0 && min > 0) ? fmtPace(min / km) + ' min/km' : '–';
   }
 
-  function kraftSpeichern(ev) {
-    ev.preventDefault();
-    var f = ev.target.elements;
+  // Liest die aktuelle Übung aus dem Formular; bei Fehlern null (Fehler sind markiert)
+  function kraftLesen() {
+    var f = $('#form-kraft').elements;
     var datum = f.datum.value;
     var name = grossAnfang(f.uebung.value.trim().replace(/\s+/g, ' '));
     var falsch = [], texte = [];
@@ -861,23 +861,101 @@
       if (schlecht.length === n) texte.push('Wiederholungen und Gewicht');
       else if (schlecht.length) texte.push('Satz ' + schlecht.join(', '));
     }
-    if (falsch.length) {
-      zeigeFehler('kraft', 'Bitte prüfen: ' + texte.join(', ') + '.', falsch);
-      return;
-    }
-    zeigeFehler('kraft', '');
-    // Vorhandene Schreibweise übernehmen
-    var vorhanden = uebungen().filter(function (u) { return u.schluessel === uebungsSchluessel(name); })[0];
-    if (vorhanden) name = vorhanden.name;
-    f.uebung.value = name;
-    var training = trainingAusFeld('kraft');
-    var ok = aendern(function (d) {
-      var e = { id: neueId('k_'), datum: datum, uebung: name, saetze: saetze, erstellt: Date.now() };
+  if (falsch.length) {
+    zeigeFehler('kraft', 'Bitte prüfen: ' + texte.join(', ') + '.', falsch);
+    return null;
+  }
+  zeigeFehler('kraft', '');
+  // Vorhandene Schreibweise übernehmen
+  var vorhanden = uebungen().filter(function (u) { return u.schluessel === uebungsSchluessel(name); })[0];
+  if (vorhanden) name = vorhanden.name;
+  f.uebung.value = name;
+  return { datum: datum, uebung: name, saetze: saetze };
+}
+
+/* ---------- Ganzes Training: mehrere Übungen sammeln ----------
+   Mit "+ Weitere Übung" kommt die aktuelle Übung in die Liste
+   "Dieses Training"; "Training speichern" speichert alle zusammen
+   mit Datum und Trainingsname. Die Liste übersteht das Schließen. */
+
+var KEY_ENTWURF = 'training.entwurf';
+var entwurf = [];
+
+function entwurfLaden() {
+  try { var e = JSON.parse(localStorage.getItem(KEY_ENTWURF) || '[]'); if (Array.isArray(e)) entwurf = e.filter(function (x) { return x && x.uebung && Array.isArray(x.saetze) && x.saetze.length; }); } catch (e) {}
+}
+function entwurfSpeichern() { try { localStorage.setItem(KEY_ENTWURF, JSON.stringify(entwurf)); } catch (e) {} }
+
+function kraftAusgefuellt() {
+  var f = $('#form-kraft').elements;
+  return !!(f.uebung.value.trim() || f.saetze.value.trim() || f.wdh.value.trim() || f.gewicht.value.trim());
+}
+
+function kraftFelderLeeren() {
+  var f = $('#form-kraft').elements;
+  f.uebung.value = ''; f.saetze.value = ''; f.wdh.value = ''; f.gewicht.value = '';
+  satzZeilen = [];
+  $('#satz-details').open = false;
+  satzZeilenZeichnen();
+  aktualisiereKraftVorschau();
+  zeichneVorschlaege();
+}
+
+function zeichneEntwurf() {
+  var box = $('#kraft-entwurf');
+  box.hidden = !entwurf.length;
+  $('#kraft-entwurf-liste').innerHTML = entwurf.map(function (x, i) {
+    return '<li class="entwurf-zeile"><div class="entwurf-text"><strong>' + esc(x.uebung) + '</strong><span class="zahl">' + esc(fmtKraft(x.saetze)) + '</span></div>' +
+      '<button type="button" class="knopf-klein" data-entwurf-aendern="' + i + '">Ändern</button>' +
+      '<button type="button" class="knopf-klein" data-entwurf-weg="' + i + '" aria-label="' + esc(x.uebung) + ' entfernen">Entfernen</button></li>';
+  }).join('');
+  $('#kraft-entwurf-titel').textContent = 'Dieses Training (' + entwurf.length + (entwurf.length === 1 ? ' Übung)' : ' Übungen)');
+  $('#kraft-speichern').textContent = entwurf.length ? 'Training speichern' : 'Speichern';
+}
+
+function uebungDazu() {
+  var r = kraftLesen();
+  if (!r) return;
+  entwurf.push({ uebung: r.uebung, saetze: r.saetze });
+  entwurfSpeichern();
+  kraftFelderLeeren();
+  zeichneEntwurf();
+  toast(r.uebung + ' hinzugefügt');
+  var feld = $('#form-kraft').elements.uebung;
+  feld.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  feld.focus();
+}
+
+function kraftSpeichern(ev) {
+  ev.preventDefault();
+  var liste = entwurf.slice();
+  var r = null;
+  if (!liste.length || kraftAusgefuellt()) {
+    r = kraftLesen();
+    if (!r) return;
+    liste.push({ uebung: r.uebung, saetze: r.saetze });
+  }
+  var datum = $('#form-kraft').elements.datum.value;
+  if (!istDatum(datum)) { zeigeFehler('kraft', 'Bitte prüfen: Datum.', ['datum']); return; }
+  var training = trainingAusFeld('kraft');
+  var basis = Date.now();
+  var ok = aendern(function (d) {
+    liste.forEach(function (x, i) {
+      var e = { id: neueId('k_'), datum: datum, uebung: x.uebung, saetze: x.saetze, erstellt: basis + i };
       if (training) e.training = training;
       d.kraft.push(e);
     });
+  });
+  if (entwurf.length) {
+    entwurf = [];
+    entwurfSpeichern();
+    kraftFelderLeeren();
+    zeichneEntwurf();
+    toast(ok ? 'Training gespeichert: ' + liste.length + (liste.length === 1 ? ' Übung' : ' Übungen') : 'Nur vorläufig gespeichert');
+  } else {
     toast(ok ? 'Gespeichert' : 'Nur vorläufig gespeichert');
   }
+}
 
   function laufSpeichern(ev) {
     ev.preventDefault();
@@ -1694,7 +1772,9 @@
       version: 1,
       exportiert: new Date().toISOString(),
       kraft: daten.kraft,
-      laeufe: daten.laeufe
+      laeufe: daten.laeufe,
+      ziel: coach.ziel || null,
+      plan: coach.plan || null
     });
   }
 
@@ -1744,9 +1824,10 @@
   function importAusfuehren(ersetzen) {
     var roh = $('#import-text').value.trim();
     if (!roh) { importErgebnis('Bitte zuerst den exportierten Text einfügen.', true); return; }
-    var r;
+    var r, roh2;
     try {
-      r = normalisieren(JSON.parse(roh));
+      roh2 = JSON.parse(roh);
+      r = normalisieren(roh2);
     } catch (e) {
       importErgebnis('Import nicht möglich: ' + (e instanceof SyntaxError ? 'Der Text ist kein gültiges JSON. Wurde er vollständig kopiert?' : e.message), true);
       return;
@@ -1772,6 +1853,9 @@
         r.daten.laeufe.forEach(function (l) { if (!ids[l.id]) { d.laeufe.push(l); neuL++; } });
       });
       var t = (ersetzen ? 'Ersetzt. ' : 'Zusammengeführt. ') + 'Übernommen: ' + neuK + ' Kraft, ' + neuL + ' Lauf.';
+      // Ziel und Plan des Coaches mitnehmen
+      if (roh2 && roh2.ziel && typeof roh2.ziel === 'object' && roh2.ziel.ziel && (ersetzen || !coach.ziel)) { coachSpeichern('ziel', roh2.ziel); t += ' Ziel übernommen.'; }
+      if (roh2 && roh2.plan && Array.isArray(roh2.plan.tage)) { var np = planUebernehmen({ fokus: roh2.plan.fokus, hinweis: roh2.plan.hinweis, tage: roh2.plan.tage.filter(function (x) { return x && x.datum >= heute(); }) }, true); if (np) t += ' Plan: ' + np + ' Tage.'; }
       if (r.verworfen) t += ' ' + r.verworfen + ' ungültige Einträge übersprungen.';
       if (!ok) t += ' Achtung: dauerhaftes Speichern fehlgeschlagen.';
       importErgebnis(t, !ok);
@@ -1958,18 +2042,26 @@
   function coachFehlertext(e) {
     var c = e && e.code;
     if (c === 'cancelled') return '';
+    if (c === 'api_key') return 'Der Schlüssel für den Coach wird nicht angenommen. Tippe unten auf "Schlüssel entfernen" und trage ihn neu ein.';
+    if (c === 'guthaben') return 'Dein Guthaben bei Anthropic ist aufgebraucht. Lade es unter console.anthropic.com auf (Billing).';
+    if (c === 'netz') return 'Keine Internetverbindung. Bitte noch einmal versuchen, wenn du online bist.';
     if (c === 'not_granted') { coach.aus = true; return 'Du hast der App den Zugriff auf Claude nicht erlaubt. Öffne die App neu, um es noch einmal zu erlauben.'; }
     if (c === 'sampling_disabled' || c === 'not_declared' || c === 'capability_disabled' || c === 'capability_removed') {
       coach.aus = true;
       return 'Der Coach ist hier nicht verfügbar.';
     }
-    if (c === 'rate_limited') return 'Gerade zu viele Anfragen, oder dein Claude-Nutzungslimit ist erreicht. Bitte später noch einmal versuchen.';
+    if (c === 'rate_limited') return 'Gerade zu viele Anfragen, oder dein Nutzungslimit ist erreicht. Bitte später noch einmal versuchen.';
     if (c === 'session_expired') return 'Bitte melde dich bei Claude neu an.';
     if (c === 'invalid_json') return 'Der Plan kam unvollständig an. Bitte noch einmal versuchen.';
     if (c === 'refused') return 'Darauf antwortet der Coach nicht. Bitte anders formulieren.';
     if (c === 'prompt_too_large') return 'Zu viele Daten auf einmal. Bitte eine kürzere Frage stellen.';
-    return 'Der Coach ist gerade nicht erreichbar. Bitte noch einmal versuchen.';
+    // Code mit anzeigen, damit sich die Ursache später finden lässt
+    return 'Der Coach ist gerade nicht erreichbar. Bitte noch einmal versuchen. (Fehlercode: ' + (c || 'unbekannt') + ')';
   }
+
+  // Codes, bei denen ein zweiter Versuch nichts ändert
+  var COACH_ENDGUELTIG = ['cancelled', 'not_granted', 'sampling_disabled', 'not_declared', 'capability_disabled',
+    'capability_removed', 'rate_limited', 'session_expired', 'refused'];
 
   function coachBeschaeftigt(an) {
     coach.laeuft = an;
@@ -2001,7 +2093,7 @@
     status.hidden = false;
     status.classList.remove('fehler');
     status.textContent = 'Der Coach erstellt deinen Plan. Das kann bis zu einer Minute dauern …';
-    coach.sample.json(prompt, { signal: coach.ctl.signal, cache: false }).then(function (p) {
+    jsonAnfragen(prompt, { signal: coach.ctl.signal, cache: false }).then(function (p) {
       if (!planUebernehmen(p, true)) throw { code: 'invalid_json' };
       status.hidden = true;
     }, function (e) {
@@ -2187,48 +2279,123 @@
 
   /* ---------- Fragen ---------- */
 
+  /* ---------- Fragen an den Coach ----------
+     Der Coach braucht keine Claude-Werkzeuge (die gibt es nicht überall,
+     z. B. nicht auf dem iPhone). Soll in der App etwas passieren, hängt er
+     am Ende eine Zeile "@@AKTIONEN@@ [...]" an. Die App blendet sie aus
+     und führt die Aktionen selbst aus. */
+
+  var AKTION_MARKE = '@@AKTIONEN@@';
+
+  // Antwort aufteilen: Text für den Sportler, Aktionen für die App
+  function antwortTeilen(text) {
+    var s = String(text || '');
+    var i = s.indexOf(AKTION_MARKE);
+    if (i < 0) {
+      // Während des Schreibens: einen angefangenen Markenanfang nicht zeigen
+      var teil = s.lastIndexOf('@@');
+      var halb = teil >= 0 && AKTION_MARKE.indexOf(s.slice(teil).trim()) === 0;
+      return { text: (halb ? s.slice(0, teil) : s).trim(), aktionen: null, kaputt: false };
+    }
+    var rest = s.slice(i + AKTION_MARKE.length);
+    var a = rest.indexOf('['), b = rest.lastIndexOf(']');
+    var aktionen = null;
+    if (a >= 0 && b > a) {
+      try { aktionen = JSON.parse(rest.slice(a, b + 1)); } catch (e) { aktionen = null; }
+    }
+    return { text: s.slice(0, i).trim(), aktionen: Array.isArray(aktionen) ? aktionen : null, kaputt: !Array.isArray(aktionen) && rest.trim().length > 0 };
+  }
+
+  // Aktionen des Coaches in der App ausführen; Rückgabe: kurze Hinweise
+  function aktionenAusfuehren(aktionen) {
+    var werkzeuge = {};
+    coachWerkzeuge().forEach(function (w) { werkzeuge[w.name] = w; });
+    var hinweise = [];
+    aktionen.slice(0, 5).forEach(function (a) {
+      var w = a && typeof a.typ === 'string' ? werkzeuge[a.typ] : null;
+      if (!w || a.typ === 'eintraege_lesen') return;
+      try {
+        w.execute(a, {});
+        if (a.typ === 'plan_speichern') hinweise.push('Plan gespeichert. Er steht jetzt in deiner Wochenübersicht.');
+      } catch (e) {
+        if (a.typ === 'plan_speichern') hinweise.push('Der Plan konnte nicht gespeichert werden. Tippe im Coach auf "Plan erstellen".');
+      }
+    });
+    return hinweise;
+  }
+
+  function coachAktionsRegeln() {
+    return ' Wenn in der App etwas passieren soll, hänge GANZ AM ENDE eine eigene Zeile an, die mit ' + AKTION_MARKE +
+      ' beginnt, gefolgt von einem JSON-Array mit Aktionen. Erwähne diese Zeile im Text nicht; die 150 Wörter gelten nur für den Text davor. Ohne Aktion lass die Zeile weg. Mögliche Aktionen:' +
+      ' 1) Wenn er um einen Trainingsplan oder eine Änderung daran bittet: {"typ":"plan_speichern","fokus":"ein Satz","hinweis":"ein Satz","tage":[{"datum":"JJJJ-MM-TT","art":"lauf|kraft|kombi|ruhe","titel":"kurz, z. B. Intervall oder Push","details":"1 bis 2 Sätze mit Distanz, Pace oder Übungen","km":Zahl oder null,"uebungen":[{"name":"Bankdrücken","saetze":3,"wdh":8,"gewicht":62.5}]}]}.' +
+      ' Heute ist ' + heute() + '. Nimm nur die betroffenen Tage auf. "uebungen" nur bei kraft und kombi, Gewicht passend zu seinen Werten (null wenn unbekannt, 0 ohne Zusatzgewicht).' +
+      ' Tage mit "vom Sportler festgelegt" änderst du nur, wenn er ausdrücklich darum bittet. Fasse den Plan im Text nur kurz zusammen.' +
+      ' 2) Wenn er eine Übung sehen will: {"typ":"zeige_uebung","uebung":"Name wie in den Daten","zeitraum":"4w|3m|6m|1j|alles"}.' +
+      ' 3) Wenn er seine Läufe sehen will: {"typ":"zeige_laeufe","zeitraum":"4w|3m|6m|1j|alles"}.' +
+      ' 4) Wenn er eine bestimmte Woche sehen will: {"typ":"zeige_woche","datum":"JJJJ-MM-TT"}.';
+  }
+
   function frageSenden(text, gesprochen) {
     text = String(text || '').trim();
     if (!text || !coach.sample || coach.laeuft) return;
     vorlesenStoppen();
     coach.verlauf.push({ role: 'user', content: text });
     var vorlesen = !!coach.tts && (gesprochen || einst.vorlesen === true);
-    var regeln = COACH_REGELN + ' Antworte in höchstens 150 Wörtern' +
-      (vorlesen ? ', in ganzen Sätzen ohne Aufzählungszeichen, denn die Antwort wird vorgelesen.' : ', gern mit kurzen Aufzählungen. Verwende kein Markdown außer einfachen Aufzählungen mit "-".') +
-      (coach.werkzeuge ? ' Will der Sportler etwas sehen (eine Übung, seine Läufe, eine Woche), öffne es mit den Werkzeugen in der App und erkläre kurz, was zu sehen ist.' +
-        ' Bittet er um einen Trainingsplan oder eine Änderung daran, speichere die Tage mit plan_speichern (heute ist ' + heute() + '), damit sie in seiner Wochenübersicht stehen, und fasse den Plan im Text nur kurz zusammen.' +
-        ' Tage mit "vom Sportler festgelegt" hat er selbst bestimmt: Ändere sie nur, wenn er ausdrücklich darum bittet.' +
-        ' Für Details zu älteren Einträgen nutze eintraege_lesen.' : '') +
-      ' Der Sportler entscheidet selbst: Deine Pläne sind Vorschläge.';
     // Fehlermeldungen bleiben sichtbar, gehen aber nicht an Claude
     var gespraech = coach.verlauf.filter(function (m) { return !m.fehler; }).slice(-8);
+    var regeln = COACH_REGELN + ' Antworte in höchstens 150 Wörtern' +
+      (vorlesen ? ', in ganzen Sätzen ohne Aufzählungszeichen, denn die Antwort wird vorgelesen.' : ', gern mit kurzen Aufzählungen. Verwende kein Markdown außer einfachen Aufzählungen mit "-".') +
+      coachAktionsRegeln() +
+      ' Der Sportler entscheidet selbst: Deine Pläne sind Vorschläge.';
     var turns = [{ role: 'user', content: regeln + '\n\nTrainingsdaten:\n' + coachKontext() }].concat(
       gespraech.map(function (m) { return { role: m.role, content: m.content }; }));
-    var antwort = { role: 'assistant', content: '', denkt: true };
+    var antwort = { role: 'assistant', content: '', denkt: true, frage: text, gesprochen: !!gesprochen };
     coach.verlauf.push(antwort);
     zeichneChat();
     coach.ctl = new AbortController();
     coachBeschaeftigt(true);
-    var optionen = {
+    coach.sample(turns, {
       cache: false,
       signal: coach.ctl.signal,
-      onText: function (u) { antwort.content = u.text; antwort.denkt = false; zeichneChat(); }
-    };
-    if (coach.werkzeuge) optionen.tools = coachWerkzeuge();
-    coach.sample(turns, optionen).then(function (r) {
-      antwort.content = r.text;
+      onText: function (u) {
+        var t = antwortTeilen(u.text).text;
+        if (t) { antwort.content = t; antwort.denkt = false; zeichneChat(); }
+      }
+    }).then(function (r) {
+      var teile = antwortTeilen(r.text);
+      var hinweise = teile.aktionen ? aktionenAusfuehren(teile.aktionen) : [];
+      if (teile.kaputt) hinweise.push('Die gewünschte Aktion kam unvollständig an. Bitte noch einmal fragen.');
+      antwort.content = (teile.text || 'Erledigt.') + (hinweise.length ? '\n\n' + hinweise.join('\n') : '');
       antwort.denkt = false;
-      if (vorlesen) vorlesenStarten(r.text);
+      if (vorlesen && teile.text) vorlesenStarten(teile.text);
     }, function (e) {
       antwort.denkt = false;
       var t = coachFehlertext(e);
-      antwort.content = (e && e.text ? e.text + '\n\n' : '') + (t ? '(' + t + ')' : '');
+      var schon = e && e.text ? antwortTeilen(e.text).text : '';
+      antwort.content = (schon ? schon + '\n\n' : '') + (t || '');
       if (!antwort.content) coach.verlauf.pop();
       else antwort.fehler = true;
     }).then(function () {
       coachBeschaeftigt(false);
       zeichneChat();
       if (coach.aus) zeichneCoach();
+    });
+  }
+
+  // JSON vom Coach holen; wo "json" nicht geht, als Text holen und selbst lesen
+  function jsonAnfragen(prompt, opts) {
+    var ersatz = function () {
+      return coach.sample(prompt + '\n\nAntworte ausschließlich mit dem JSON-Objekt, ohne weiteren Text.', opts).then(function (r) {
+        var t = String(r && r.text || ''), a = t.indexOf('{'), b = t.lastIndexOf('}');
+        if (a < 0 || b <= a) throw { code: 'invalid_json' };
+        try { return JSON.parse(t.slice(a, b + 1)); } catch (e) { throw { code: 'invalid_json' }; }
+      });
+    };
+    if (typeof coach.sample.json !== 'function') return ersatz();
+    return coach.sample.json(prompt, opts).catch(function (e) {
+      var c = e && e.code;
+      if (c === 'capability_removed' || c === 'invalid_request' || c === 'invalid_json' || c === 'upstream_error') return ersatz();
+      throw e;
     });
   }
 
@@ -2384,6 +2551,118 @@
 
   /* ---------- Sprache: Mikrofon und Vorlesen ---------- */
 
+  // Ersatz, wo Claude kein Vorlesen anbietet (iPhone, Safari): die
+  // eingebaute Sprachausgabe des Geräts. Gleiche Form wie Claudes "tts".
+  function browserVorlesen() {
+    var synth = window.speechSynthesis;
+    if (!synth || typeof window.SpeechSynthesisUtterance === 'undefined') return null;
+    var handler = null, lauf = 0;
+    function melden(state) { if (handler) handler({ state: state }); }
+    function stimme() {
+      var alle = synth.getVoices() || [];
+      return alle.filter(function (v) { return /^de([-_]|$)/i.test(v.lang) && v.localService; })[0] ||
+        alle.filter(function (v) { return /^de([-_]|$)/i.test(v.lang); })[0] || null;
+    }
+    return {
+      browser: true,
+      speak: function (text) {
+        // In Sätzen vorlesen: lange Texte brechen sonst in manchen Browsern ab
+        var saetze = String(text).match(/[^.!?\n]+[.!?]*/g) || [String(text)];
+        var meinLauf = ++lauf;
+        synth.cancel();
+        return new Promise(function (resolve) {
+          var i = 0;
+          var weiter = function () {
+            if (meinLauf !== lauf) return resolve();
+            if (i >= saetze.length) { melden('idle'); return resolve(); }
+            var satz = saetze[i++].trim();
+            if (!satz) return weiter();
+            var u = new SpeechSynthesisUtterance(satz);
+            u.lang = 'de-DE';
+            var s = stimme();
+            if (s) u.voice = s;
+            u.onend = weiter;
+            u.onerror = function () { melden('idle'); resolve(); };
+            synth.speak(u);
+          };
+          melden('speaking');
+          weiter();
+        });
+      },
+      stop: function () { lauf++; synth.cancel(); melden('idle'); },
+      onState: function (h) { handler = h; },
+      // iPhone: Sprachausgabe einmal innerhalb eines Tippens freischalten
+      entsperren: function () {
+        if (this.frei) return;
+        this.frei = true;
+        try { var u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); } catch (e) {}
+      }
+    };
+  }
+
+  // Ersatz, wo Claude kein Mikrofon anbietet: Spracherkennung des Browsers.
+  // Gleiche Form wie Claudes "dictation". Verweigert das Gerät das
+  // Mikrofon, blendet die App den Knopf aus und zeigt den Tastatur-Hinweis.
+  function browserDiktat() {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) return null;
+    var rec = null, aktiv = false, hP = null, hF = null, hS = null;
+    return {
+      browser: true,
+      onPartial: function (h) { hP = h; },
+      onFinal: function (h) { hF = h; },
+      onState: function (h) { hS = h; setTimeout(function () { h({ state: 'idle' }); }, 0); },
+      active: function () { return aktiv; },
+      start: function () {
+        return new Promise(function (resolve, reject) {
+          var ende = 'stopped', gestartet = false;
+          try {
+            rec = new SR();
+            rec.lang = 'de-DE';
+            rec.interimResults = true;
+            rec.continuous = true;
+          } catch (e) { reject({ code: 'unavailable' }); return; }
+          rec.onstart = function () { aktiv = true; gestartet = true; if (hS) hS({ state: 'listening' }); resolve(); };
+          rec.onresult = function (ev) {
+            var zwischen = '';
+            for (var i = ev.resultIndex; i < ev.results.length; i++) {
+              var r = ev.results[i];
+              if (r.isFinal) { if (hF) hF({ text: ' ' + r[0].transcript.trim() }); }
+              else zwischen += r[0].transcript;
+            }
+            if (hP) hP({ text: zwischen.trim() });
+          };
+          rec.onerror = function (e) {
+            ende = e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'audio-capture' ? 'not_granted'
+              : e.error === 'no-speech' || e.error === 'aborted' ? 'stopped' : 'upstream_error';
+            if (!gestartet) reject({ code: ende });
+          };
+          rec.onend = function () { aktiv = false; if (hS) hS({ state: 'idle', reason: ende }); };
+          try {
+            if (hS) hS({ state: 'starting' });
+            rec.start();
+          } catch (e) { aktiv = false; if (hS) hS({ state: 'idle', reason: 'upstream_error' }); reject({ code: 'upstream_error' }); }
+        });
+      },
+      stop: function () { if (rec && aktiv) rec.stop(); return Promise.resolve(); }
+    };
+  }
+
+  function vorlesenEinrichten(t) {
+    coach.tts = t;
+    $('#vorlesen-zeile').hidden = false;
+    $('#vorlesen').checked = einst.vorlesen === true;
+    t.onState(function (e) {
+      coach.spricht = e.state === 'speaking' || e.state === 'paused';
+      $('#coach-stopp').hidden = !coach.laeuft && !coach.spricht;
+    });
+  }
+
+  // Im Tippen aufrufen, damit das iPhone das spätere Vorlesen erlaubt
+  function vorlesenEntsperren() {
+    if (coach.tts && coach.tts.entsperren) coach.tts.entsperren();
+  }
+
   function vorlesenStarten(text) {
     if (!coach.tts) return;
     var sauber = String(text).replace(/^\s*[-*]\s+/gm, '').replace(/[*_#`]/g, '').slice(0, 2000);
@@ -2423,7 +2702,6 @@
         basis = '';
         if (frage) frageSenden(frage, true);
       } else if (e.reason === 'not_granted' || e.reason === 'unavailable') {
-        knopf.hidden = true;
         $('#mikro-hinweis').hidden = false;
       } else if (e.reason === 'rate_limited' || e.reason === 'upstream_error') {
         toast('Mikrofon gerade nicht verfügbar');
@@ -2431,11 +2709,12 @@
     });
     knopf.addEventListener('click', function () {
       if (d.active()) { d.stop().catch(function () {}); return; }
+      vorlesenEntsperren();
       vorlesenStoppen();
       basis = feld.value.trim();
       // start() muss direkt im Klick laufen
       d.start().catch(function (err) {
-        if (err && err.code === 'not_granted') toast('Mikrofon nicht erlaubt');
+        if (err && err.code === 'not_granted') { $('#mikro-hinweis').hidden = false; toast('Mikrofon nicht freigegeben, siehe Hinweis'); }
         else if (err && err.code === 'unavailable') toast('Sprechen ist hier nicht verfügbar');
       });
     });
@@ -2449,6 +2728,22 @@
       b.className = 'blase ' + (m.role === 'user' ? 'du' : 'coach') + (m.fehler ? ' fehler-blase' : '');
       b.textContent = m.denkt ? 'Der Coach denkt nach …' : m.content;
       el.appendChild(b);
+      // Fehlgeschlagene Antwort: dieselbe Frage noch einmal stellen
+      if (m.fehler && m.frage && !coach.laeuft) {
+        var k = document.createElement('button');
+        k.type = 'button';
+        k.className = 'knopf-klein erneut';
+        k.textContent = 'Erneut versuchen';
+        k.addEventListener('click', function () {
+          var i = coach.verlauf.indexOf(m);
+          if (i < 0) return;
+          var vorher = coach.verlauf[i - 1];
+          coach.verlauf.splice(vorher && vorher.role === 'user' && vorher.content === m.frage ? i - 1 : i, vorher && vorher.role === 'user' && vorher.content === m.frage ? 2 : 1);
+          vorlesenEntsperren();
+          frageSenden(m.frage, m.gesprochen);
+        });
+        el.appendChild(k);
+      }
     });
     el.hidden = !coach.verlauf.length;
     var letzte = el.lastElementChild;
@@ -2491,8 +2786,10 @@
   }
 
   function zeichneCoach() {
-    var verfuegbar = IM_CLAUDE && !coach.aus && (coach.sample || !coach.geprueft);
-    $('#coach-nicht').hidden = verfuegbar;
+    var verfuegbar = IM_CLAUDE ? !coach.aus && !!(coach.sample || !coach.geprueft) : !!coach.sample;
+    $('#coach-nicht').hidden = verfuegbar || !IM_CLAUDE;
+    $('#coach-einrichten').hidden = IM_CLAUDE || verfuegbar;
+    $('#schluessel-weg').hidden = IM_CLAUDE;
     $('#coach-bereich').hidden = !verfuegbar;
     if (!verfuegbar) return;
     var beschreibung = zielBeschreibung(coach.ziel);
@@ -2522,12 +2819,15 @@
     $('#plan-erstellen').addEventListener('click', planErstellen);
     $('#coach-fragen').addEventListener('click', function (ev) {
       var b = ev.target.closest('[data-frage]');
-      if (b) frageSenden(b.dataset.frage);
+      if (!b) return;
+      vorlesenEntsperren();
+      frageSenden(b.dataset.frage);
     });
     $('#form-frage').addEventListener('submit', function (ev) {
       ev.preventDefault();
       var feld = ev.target.elements.frage;
       if (!feld.value.trim()) return;
+      vorlesenEntsperren();
       frageSenden(feld.value);
       feld.value = '';
     });
@@ -2871,6 +3171,10 @@
 
   function stravaFehlertext(e) {
     var c = e && e.code;
+    if (c === 'strava_auth') return 'Strava hat die Anmeldung abgelehnt. Prüfe Client-ID und Client-Secret und verbinde neu. Ist Strava schon verbunden, tippe vorher auf "Strava trennen".';
+    if (c === 'strava_daten') return 'Bitte zuerst Client-ID und Client-Secret eintragen.';
+    if (c === 'netz') return 'Keine Verbindung zu Strava. Bist du online?';
+    if (c === 'rate_limited') return 'Strava bremst gerade. Bitte in 15 Minuten noch einmal.';
     if (c === 'server_not_connected' || c === 'server_not_found') return 'Strava ist in deinem Claude-Konto noch nicht verbunden. In Claude unter Einstellungen, Konnektoren, Strava hinzufügen und danach erneut tippen.';
     if (c === 'needs_reauth') return 'Die Strava-Verbindung ist abgelaufen. Bitte Strava in den Claude-Einstellungen unter Konnektoren neu verbinden.';
     if (c === 'not_in_manifest' || c === 'approval_required') return 'Der Zugriff auf Strava wurde für diese App nicht erlaubt. Tippe erneut und erlaube ihn, wenn Claude fragt.';
@@ -2898,6 +3202,7 @@
   function stravaAbrufen(eingabe) {
     var e = { sport_types: ['Run', 'TrailRun', 'VirtualRun'], first: 30 };
     if (eingabe && eingabe.ab) e.start_date_min = eingabe.ab + 'T00:00:00';
+    if (!IM_CLAUDE) return stravaEigenAbrufen(eingabe);
     return strava.mcp.callTool(STRAVA, 'search_activities', e, { cache: false }).then(stravaAbbilden);
   }
 
@@ -2919,12 +3224,13 @@
   function stravaEinstSetzen(auto) {
     var neu = { auto: !!auto, ab: (strava.einst && istDatum(strava.einst.ab)) ? strava.einst.ab : heute() };
     strava.einst = neu;
+    if (!IM_CLAUDE) { stravaEigen.auto = neu.auto; stravaEigen.ab = neu.ab; stravaEigenSpeichern(); zeichneStrava(); return; }
     cloudAuftrag(function () { return coachDoc('strava').set(neu); });
     zeichneStrava();
   }
 
   function stravaAutoPruefen(erzwingen) {
-    if (!strava.mcp || !cloud.aktiv || !cloud.bereit || !strava.einstGeladen || strava.laedt) return;
+    if (!stravaVerfuegbar() || (IM_CLAUDE && (!cloud.aktiv || !cloud.bereit)) || !strava.einstGeladen || strava.laedt) return;
     // Erstes Mal: automatisch einschalten, ab heute
     if (!strava.einst) { stravaEinstSetzen(true); return; }
     if (!strava.einst.auto) return;
@@ -2941,8 +3247,10 @@
     });
   }
 
+  function stravaVerfuegbar() { return IM_CLAUDE ? !!strava.mcp : stravaEigenVerbunden(); }
+
   function stravaHolen() {
-    if (!strava.mcp || strava.laedt) return;
+    if (!stravaVerfuegbar() || strava.laedt) return;
     strava.laedt = true;
     strava.fehler = '';
     zeichneStrava();
@@ -2986,13 +3294,14 @@
   function zeichneStrava() {
     var karte = $('#strava-karte');
     if (!karte) return;
-    var verfuegbar = IM_CLAUDE && (strava.mcp || !strava.geprueft);
+    var verfuegbar = IM_CLAUDE ? !!(strava.mcp || !strava.geprueft) : stravaEigenVerbunden();
+    zeichneStravaEigen();
     $('#strava-holen').hidden = !verfuegbar;
     $('#strava-holen').disabled = strava.laedt;
     $('#strava-holen').textContent = strava.laedt ? 'Lade Läufe von Strava …' : strava.liste ? 'Neu laden' : 'Läufe von Strava holen';
-    $('#strava-nicht').hidden = verfuegbar;
+    $('#strava-nicht').hidden = verfuegbar || !IM_CLAUDE;
     var autoZeile = $('#strava-auto-zeile');
-    autoZeile.hidden = !verfuegbar || !cloud.aktiv || !strava.einstGeladen;
+    autoZeile.hidden = !verfuegbar || (IM_CLAUDE && !cloud.aktiv) || !strava.einstGeladen;
     $('#strava-auto').checked = !!(strava.einst && strava.einst.auto);
     $('#strava-auto-info').textContent = strava.einst && strava.einst.auto && istDatum(strava.einst.ab)
       ? 'Übernimmt beim Öffnen der App neue Läufe ab ' + fmtDatum(strava.einst.ab) + '.' : '';
@@ -3082,7 +3391,22 @@
       b.addEventListener('click', function () { setzeArt(b.dataset.art); });
     });
 
-    $('#form-kraft').addEventListener('submit', kraftSpeichern);
+$('#form-kraft').addEventListener('submit', kraftSpeichern);
+$('#uebung-plus').addEventListener('click', uebungDazu);
+$('#kraft-entwurf-liste').addEventListener('click', function (ev) {
+  var weg = ev.target.closest('[data-entwurf-weg]'), aendernB = ev.target.closest('[data-entwurf-aendern]');
+  if (weg) { entwurf.splice(+weg.dataset.entwurfWeg, 1); entwurfSpeichern(); zeichneEntwurf(); return; }
+  if (aendernB) {
+    if (kraftAusgefuellt()) { toast('Erst die aktuelle Übung hinzufügen oder leeren'); return; }
+    var x = entwurf.splice(+aendernB.dataset.entwurfAendern, 1)[0];
+    entwurfSpeichern();
+    $('#form-kraft').elements.uebung.value = x.uebung;
+    uebernehmeSaetze(x.saetze);
+    zeichneVorschlaege();
+    zeichneEntwurf();
+    $('#form-kraft').elements.uebung.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+});
     $('#form-lauf').addEventListener('submit', laufSpeichern);
     // Fehlermarkierung verschwindet, sobald das Feld geändert wird
     ['kraft', 'lauf'].forEach(function (art) {
@@ -3308,17 +3632,302 @@
   }
 
   /* ==========================================================
+     Eigene App (Home-Bildschirm, ohne Claude)
+     Coach: über einen eigenen Anthropic-Schlüssel, den die Person
+     selbst einträgt. Strava: über eine eigene Strava-API-App.
+     Alles bleibt auf diesem Gerät.
+     ========================================================== */
+
+  var KEY_API = 'training.apikey';
+  var KEY_STRAVA = 'training.strava';
+  var COACH_MODELL = 'claude-sonnet-5-5';
+
+  function lokalLesen(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lokalSchreiben(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+
+  // Gleiche Form wie Claudes "sample": sample(eingabe, {onText, signal})
+  function apiSample(schluessel) {
+    return function (eingabe, opt) {
+      opt = opt || {};
+      var turns = typeof eingabe === 'string' ? [{ role: 'user', content: eingabe }] : eingabe;
+      return fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        signal: opt.signal,
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': schluessel,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true'
+        },
+        body: JSON.stringify({ model: COACH_MODELL, max_tokens: 4000, stream: true, messages: turns })
+      }).then(function (res) {
+        if (!res.ok) {
+          return res.text().then(function (t) {
+            var msg = '';
+            try { msg = JSON.parse(t).error.message || ''; } catch (e) {}
+            var code = res.status === 401 || res.status === 403 ? 'api_key'
+              : res.status === 429 ? 'rate_limited'
+              : res.status === 400 && /credit|balance|billing/i.test(msg) ? 'guthaben'
+              : res.status === 400 ? 'invalid_request'
+              : 'upstream_error';
+            throw { code: code, message: msg };
+          });
+        }
+        var text = '';
+        var leser = res.body.getReader(), dec = new TextDecoder(), puffer = '';
+        var lesen = function () {
+          return leser.read().then(function (r) {
+            if (r.done) return { text: text, truncated: false };
+            puffer += dec.decode(r.value, { stream: true });
+            var zeilen = puffer.split('\n');
+            puffer = zeilen.pop();
+            zeilen.forEach(function (z) {
+              if (z.indexOf('data:') !== 0) return;
+              var ev;
+              try { ev = JSON.parse(z.slice(5)); } catch (e) { return; }
+              if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') {
+                text += ev.delta.text;
+                if (opt.onText) opt.onText({ text: text, delta: ev.delta.text });
+              } else if (ev.type === 'error') {
+                throw { code: ev.error && ev.error.type === 'overloaded_error' ? 'upstream_error' : 'upstream_error', text: text };
+              }
+            });
+            return lesen();
+          });
+        };
+        return lesen();
+      }, function (e) {
+        if (e && e.name === 'AbortError') throw { code: 'cancelled' };
+        if (e && e.code) throw e;
+        throw { code: 'netz' };
+      }).catch(function (e) {
+        if (e && e.name === 'AbortError') throw { code: 'cancelled', text: '' };
+        throw e;
+      });
+    };
+  }
+
+  function coachEigenStarten() {
+    var k = lokalLesen(KEY_API);
+    coach.sample = k ? apiSample(k) : null;
+    coach.aus = false;
+    coach.geprueft = true;
+    zeichneCoach();
+  }
+
+  function coachEigenVerbinden() {
+    $('#form-schluessel').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var feld = ev.target.elements.schluessel;
+      var k = feld.value.trim();
+      if (!/^sk-ant-/.test(k)) { $('#schluessel-fehler').textContent = 'Der Schlüssel beginnt mit sk-ant-. Bitte vollständig einfügen.'; $('#schluessel-fehler').hidden = false; return; }
+      $('#schluessel-fehler').hidden = true;
+      feld.value = '';
+      lokalSchreiben(KEY_API, k);
+      coachEigenStarten();
+      toast('Coach eingerichtet');
+    });
+    $('#schluessel-weg').addEventListener('click', function () {
+      frage('Schlüssel für den Coach von diesem Gerät entfernen?', 'Entfernen').then(function (ja) {
+        if (!ja) return;
+        lokalSchreiben(KEY_API, null);
+        coach.verlauf = [];
+        coachEigenStarten();
+      });
+    });
+  }
+
+  /* ---------- Strava direkt (eigene Strava-API-App) ---------- */
+
+  var stravaEigen = {}; // {clientId, clientSecret, access, refresh, laeuft, auto, ab}
+
+  function stravaEigenLaden() {
+    try { stravaEigen = JSON.parse(lokalLesen(KEY_STRAVA) || 'null'); } catch (e) { stravaEigen = null; }
+    if (!stravaEigen || typeof stravaEigen !== 'object') stravaEigen = {};
+  }
+  function stravaEigenSpeichern() { lokalSchreiben(KEY_STRAVA, JSON.stringify(stravaEigen)); }
+  function stravaEigenVerbunden() { return !!(stravaEigen && stravaEigen.refresh); }
+  function stravaRueckweg() { return location.origin + location.pathname; }
+
+  function stravaToken(felder) {
+    var body = new URLSearchParams();
+    Object.keys(felder).forEach(function (k) { body.append(k, felder[k]); });
+    return fetch('https://www.strava.com/oauth/token', { method: 'POST', body: body }).then(function (res) {
+      if (res.status === 400 || res.status === 401) throw { code: 'strava_auth' };
+      if (!res.ok) throw { code: 'upstream_error' };
+      return res.json();
+    }, function () { throw { code: 'netz' }; }).then(function (j) {
+      if (!j || !j.access_token) throw { code: 'strava_auth' };
+      stravaEigen.access = j.access_token;
+      stravaEigen.refresh = j.refresh_token || stravaEigen.refresh;
+      stravaEigen.laeuft = Number(j.expires_at) || 0;
+      stravaEigenSpeichern();
+    });
+  }
+
+  function stravaCodeEinloesen(code) {
+    if (!stravaEigen.clientId || !stravaEigen.clientSecret) return Promise.reject({ code: 'strava_daten' });
+    return stravaToken({ client_id: stravaEigen.clientId, client_secret: stravaEigen.clientSecret, code: code, grant_type: 'authorization_code' })
+      .then(function () {
+        if (!istDatum(stravaEigen.ab)) { stravaEigen.ab = heute(); stravaEigen.auto = true; stravaEigenSpeichern(); }
+        strava.einst = { auto: !!stravaEigen.auto, ab: stravaEigen.ab };
+        strava.einstGeladen = true;
+      });
+  }
+
+  function stravaGueltigerToken() {
+    if (stravaEigen.access && stravaEigen.laeuft * 1000 > Date.now() + 60000) return Promise.resolve(stravaEigen.access);
+    return stravaToken({ client_id: stravaEigen.clientId, client_secret: stravaEigen.clientSecret, refresh_token: stravaEigen.refresh, grant_type: 'refresh_token' })
+      .then(function () { return stravaEigen.access; });
+  }
+
+  // Gleiche Rückgabe wie stravaAbbilden: [{id, name, datum, km, minuten}]
+  function stravaEigenAbrufen(eingabe) {
+    return stravaGueltigerToken().then(function (token) {
+      var url = 'https://www.strava.com/api/v3/athlete/activities?per_page=50';
+      if (eingabe && eingabe.ab) url += '&after=' + Math.floor(textDatum(eingabe.ab).getTime() / 1000 - 86400);
+      return fetch(url, { headers: { Authorization: 'Bearer ' + token } }).then(function (res) {
+        if (res.status === 401) throw { code: 'strava_auth' };
+        if (res.status === 429) throw { code: 'rate_limited' };
+        if (!res.ok) throw { code: 'upstream_error' };
+        return res.json();
+      }, function () { throw { code: 'netz' }; });
+    }).then(function (liste) {
+      if (!Array.isArray(liste)) return [];
+      return liste.filter(function (a) {
+        var t = a && (a.sport_type || a.type);
+        return t === 'Run' || t === 'TrailRun' || t === 'VirtualRun';
+      }).map(function (a) {
+        return {
+          id: String(a.id || ''), name: typeof a.name === 'string' ? a.name.slice(0, 80) : 'Lauf',
+          datum: typeof a.start_date_local === 'string' ? a.start_date_local.slice(0, 10) : '',
+          km: Number(a.distance) / 1000, minuten: Number(a.moving_time || a.elapsed_time) / 60
+        };
+      }).filter(function (a) { return /^\d{1,30}$/.test(a.id) && istDatum(a.datum) && a.km > 0 && a.km < 1000 && a.minuten > 0; });
+    });
+  }
+
+  function zeichneStravaEigen() {
+    var box = $('#strava-einrichten');
+    if (!box) return;
+    var verbunden = stravaEigenVerbunden();
+    box.hidden = IM_CLAUDE || verbunden;
+    $('#strava-trennen').hidden = IM_CLAUDE || !verbunden;
+    var f = $('#form-strava');
+    if (!IM_CLAUDE && !verbunden) {
+      if (!f.elements.clientId.value && stravaEigen.clientId) f.elements.clientId.value = stravaEigen.clientId;
+      $('#strava-code-zeile').hidden = !stravaEigen.wartet;
+    }
+  }
+
+  function stravaEigenVerbinden() {
+    $('#strava-domain').textContent = location.hostname;
+    $('#form-strava').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var f = ev.target.elements;
+      var id = f.clientId.value.trim(), geheim = f.clientSecret.value.trim();
+      var fehler = $('#strava-einricht-fehler');
+      if (!/^\d{1,12}$/.test(id) || geheim.length < 20) {
+        fehler.textContent = 'Bitte Client-ID (nur Ziffern) und Client-Secret von strava.com/settings/api einfügen.';
+        fehler.hidden = false;
+        return;
+      }
+      fehler.hidden = true;
+      stravaEigen.clientId = id;
+      stravaEigen.clientSecret = geheim;
+      stravaEigen.wartet = true;
+      stravaEigenSpeichern();
+      location.href = 'https://www.strava.com/oauth/authorize?client_id=' + encodeURIComponent(id) +
+        '&response_type=code&approval_prompt=auto&scope=activity:read_all&state=training&redirect_uri=' + encodeURIComponent(stravaRueckweg());
+    });
+    $('#strava-code-los').addEventListener('click', function () {
+      var roh = $('#strava-code').value.trim();
+      var m = roh.match(/code=([A-Za-z0-9]+)/);
+      var code = m ? m[1] : roh;
+      if (!/^[A-Za-z0-9]{10,100}$/.test(code)) { toast('Bitte den Code vollständig einfügen'); return; }
+      stravaEigenAbschliessen(code);
+    });
+    $('#strava-trennen').addEventListener('click', function () {
+      frage('Strava auf diesem Gerät trennen? Übernommene Läufe bleiben.', 'Trennen').then(function (ja) {
+        if (!ja) return;
+        var token = stravaEigen.access;
+        if (token) fetch('https://www.strava.com/oauth/deauthorize', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }).catch(function () {});
+        stravaEigen = { clientId: stravaEigen.clientId };
+        stravaEigenSpeichern();
+        strava.liste = null;
+        strava.einst = null;
+        zeichneStrava();
+      });
+    });
+    $('#strava-code-kopieren').addEventListener('click', function () {
+      var t = $('#strava-code-anzeige').textContent;
+      if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () { toast('Kopiert'); }, function () {});
+    });
+  }
+
+  function stravaEigenAbschliessen(code) {
+    strava.fehler = '';
+    stravaCodeEinloesen(code).then(function () {
+      stravaEigen.wartet = false;
+      stravaEigenSpeichern();
+      $('#strava-code').value = '';
+      toast('Strava verbunden');
+      zeichneStrava();
+      stravaAutoPruefen(true);
+    }, function (e) {
+      strava.fehler = stravaFehlertext(e);
+      zeichneStrava();
+    });
+  }
+
+  // Rückkehr von Strava mit ?code=...
+  function stravaRueckkehrPruefen() {
+    var p = new URLSearchParams(location.search);
+    if (p.get('state') !== 'training' || (!p.get('code') && !p.get('error'))) return;
+    history.replaceState(null, '', stravaRueckweg());
+    zeigeTab('eintragen');
+    setzeArt('lauf');
+    if (p.get('error')) { strava.fehler = 'Strava wurde nicht freigegeben.'; zeichneStrava(); return; }
+    var code = p.get('code');
+    if (stravaEigen.clientSecret) { stravaEigenAbschliessen(code); return; }
+    // Seite wurde außerhalb der Home-Bildschirm-App geöffnet: Code zum Übertragen zeigen
+    $('#strava-code-box').hidden = false;
+    $('#strava-code-anzeige').textContent = code;
+  }
+
+  function eigenStarten() {
+    coachEigenVerbinden();
+    coachEigenStarten();
+    stravaEigenLaden();
+    stravaEigenVerbinden();
+    if (stravaEigenVerbunden()) {
+      strava.einst = { auto: !!stravaEigen.auto, ab: istDatum(stravaEigen.ab) ? stravaEigen.ab : heute() };
+    }
+    strava.einstGeladen = true;
+    strava.geprueft = true;
+    stravaRueckkehrPruefen();
+    zeichneStrava();
+    stravaAutoPruefen();
+    var d = browserDiktat();
+    if (d) mikroEinrichten(d);
+    var v = browserVorlesen();
+    if (v) vorlesenEinrichten(v);
+  }
+
+  /* ==========================================================
      Start
      ========================================================== */
 
   function start() {
     laden();
+    entwurfLaden();
     coachLaden();
     sitzungLaden();
     zeichneDesigns();
     var h = heute();
     $$('input[type="date"]').forEach(function (i) { i.value = h; });
     verbinden();
+    zeichneEntwurf();
     coachVerbinden();
     sitzungVerbinden();
     stravaVerbinden();
@@ -3347,21 +3956,23 @@
         coach.sample = s;
         coach.geprueft = true;
         if (ansicht.tab === 'coach') zeichneCoach();
-        // Darf der Coach Werkzeuge nutzen (Daten in der App zeigen)?
-        if (s && s.limits) s.limits().then(function (l) { coach.werkzeuge = !!(l && l.tools); }, function () {});
       }, function () { coach.geprueft = true; });
       // Sprechen (nur Mac-App und Chrome) und Vorlesen
-      window.claude.use('dictation').then(function (d) { if (d) mikroEinrichten(d); }, function () {});
+      // Wo Claude es nicht anbietet (iPhone, Safari), übernimmt der Browser
+      window.claude.use('dictation').then(function (d) {
+        var m = d || browserDiktat();
+        if (m) mikroEinrichten(m);
+      }, function () {
+        var m = browserDiktat();
+        if (m) mikroEinrichten(m);
+      });
       window.claude.use('tts').then(function (t) {
-        if (!t) return;
-        coach.tts = t;
-        $('#vorlesen-zeile').hidden = false;
-        $('#vorlesen').checked = einst.vorlesen === true;
-        t.onState(function (e) {
-          coach.spricht = e.state === 'speaking' || e.state === 'paused';
-          $('#coach-stopp').hidden = !coach.laeuft && !coach.spricht;
-        });
-      }, function () {});
+        var v = t || browserVorlesen();
+        if (v) vorlesenEinrichten(v);
+      }, function () {
+        var v = browserVorlesen();
+        if (v) vorlesenEinrichten(v);
+      });
       window.claude.use('mcp').then(function (m) {
         strava.mcp = m;
         strava.geprueft = true;
@@ -3383,6 +3994,9 @@
       }).catch(function () {});
       return;
     }
+
+    // Eigene App: Coach mit eigenem Schlüssel, Strava direkt, Sprache vom Gerät
+    eigenStarten();
 
     // Mac-Server suchen; wenn vorhanden, regelmäßig abgleichen
     abgleich();

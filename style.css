@@ -945,3 +945,19 @@ button.tag { width: 100%; background: transparent; color: inherit; font: inherit
 .strava-text { display: grid; gap: 2px; min-width: 0; }
 .strava-text span { font-size: 14px; color: var(--text2); }
 #strava-auto-info:empty { display: none; }
+.chat .erneut { justify-self: start; margin-top: -2px; }
+
+/* Einrichtungs-Anleitung (Coach, Strava) */
+.anleitung { margin: 0.4rem 0 0.8rem; padding-left: 1.3rem; font-size: 0.95rem; line-height: 1.45; }
+.anleitung li { margin: 0.2rem 0; overflow-wrap: anywhere; }
+#schluessel-weg, #strava-trennen { margin-top: 0.6rem; }
+
+/* Ganzes Training: gesammelte Übungen */
+.entwurf { border: 1px solid var(--linie, rgba(0,0,0,.12)); border-radius: 12px; padding: 0.6rem 0.75rem; margin: 0.2rem 0 0.4rem; }
+.entwurf-titel { margin: 0 0 0.4rem; font-size: 1rem; }
+.entwurf-liste { list-style: none; margin: 0; padding: 0; }
+.entwurf-zeile { display: flex; align-items: center; gap: 0.4rem; padding: 0.4rem 0; border-top: 1px solid var(--linie, rgba(0,0,0,.08)); }
+.entwurf-zeile:first-child { border-top: 0; }
+.entwurf-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.entwurf-text .zahl { font-size: 0.9rem; opacity: 0.8; }
+.plus-knopf { margin-bottom: 0.5rem; }

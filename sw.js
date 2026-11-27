@@ -3,7 +3,7 @@
   Nach jeder Änderung an einer Datei VERSION erhöhen (z. B. training-v2),
   sonst bekommt das iPhone die neue Fassung nicht.
 */
-var VERSION = 'training-v20';
+var VERSION = 'training-v24';
 var DATEIEN = [
   './',
   './index.html',
