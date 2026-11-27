@@ -381,12 +381,12 @@
       </div>
       <div id="plan"></div>
       <button type="button" id="plan-erstellen" class="knopf-haupt">Plan für die nächsten 7 Tage erstellen</button>
-      <button type="button" id="plan-einfuegen" class="knopf-zweit" hidden>Plan aus Claude übernehmen</button>
-      <div id="plan-einfuegen-bereich" hidden>
-        <p class="hinweis-klein">Kopiere in Claude die Antwort mit dem Plan und füge sie hier ein:</p>
-        <textarea id="plan-einfuegen-feld" class="textfeld" rows="4" aria-label="Antwort aus Claude" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
-        <button type="button" id="plan-einfuegen-los" class="knopf-haupt">Plan übernehmen</button>
-      </div>
+<div id="plan-einfuegen-bereich" class="uebergabe" hidden>
+  <p class="hinweis-klein">Plan aus Claude übernehmen: In Claude die Antwort mit dem Plan kopieren (lange drücken, Kopieren), dann hier ins Feld tippen und "Einfügen" wählen.</p>
+  <textarea id="plan-einfuegen-feld" class="textfeld" rows="3" placeholder="Antwort von Claude hier einfügen" aria-label="Antwort aus Claude" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+  <p id="plan-einfuegen-status" class="hinweis-klein" hidden></p>
+  <button type="button" id="plan-einfuegen-los" class="knopf-zweit">Plan übernehmen</button>
+</div>
       <p id="plan-status" class="hinweis-klein" hidden></p>
     </div>
 
@@ -394,11 +394,15 @@
       <div class="karte-kopf">
         <h2>Frag deinen Coach</h2>
       </div>
-      <p id="uebergabe-hinweis" class="hinweis-klein" hidden>Der Coach läuft über deine Claude-App, ohne Zusatzkosten. Die App kopiert deine Frage zusammen mit deinen Trainingsdaten und öffnet Claude. Dort einfügen, senden und gern weiter sprechen. Schlägt Claude einen Plan vor, kopiere die Antwort und tippe oben auf "Plan aus Claude übernehmen".</p>
+      <p id="uebergabe-hinweis" class="hinweis-klein" hidden>Der Coach läuft über deine Claude-App, ohne Zusatzkosten. Die App kopiert deine Frage zusammen mit deinen Trainingsdaten und öffnet Claude. Dort einfügen, senden und gern weiter sprechen. Schlägt Claude einen Plan vor, kopiere die Antwort und füge sie oben unter Wochenplan ein.</p>
       <div id="coach-fragen" class="chips"></div>
       <div id="uebergabe-status" class="uebergabe" hidden>
         <p id="uebergabe-text"></p>
-        <a id="claude-oeffnen" class="knopf-zweit" href="https://claude.ai/new" target="_blank" rel="noopener">Claude öffnen</a>
+        <div id="uebergabe-manuell" hidden>
+          <textarea id="uebergabe-feld" class="textfeld" rows="4" readonly aria-label="Text für Claude"></textarea>
+          <button type="button" id="uebergabe-markieren" class="knopf-zweit">Alles markieren und kopieren</button>
+        </div>
+        <button type="button" id="uebergabe-nochmal" class="knopf-klein">Noch einmal kopieren</button>
       </div>
       <div id="chat" class="chat" aria-live="polite" hidden></div>
       <form id="form-frage" class="frage-zeile" novalidate autocomplete="off">
@@ -489,6 +493,7 @@
       <p class="hinweis-klein">Als Bearbeiter könnte die Person auch die App selbst ändern. Lade deshalb nur Leute ein, denen du vertraust.</p>
     </div>
 
+    <p class="hinweis-klein app-version">App-Version 26</p>
     <div class="karte" id="als-app-karte">
       <button type="button" id="als-app" class="knopf-zweit" hidden>Als Mac-App installieren</button>
     </div>

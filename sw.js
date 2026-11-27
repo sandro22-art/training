@@ -1,9 +1,9 @@
 /*
-  Service Worker: legt alle Dateien in den Cache, damit die App offline läuft.
-  Nach jeder Änderung an einer Datei VERSION erhöhen (z. B. training-v2),
-  sonst bekommt das iPhone die neue Fassung nicht.
+  Service Worker: hält alle Dateien bereit, damit die App offline läuft.
+  Online wird immer zuerst die neueste Fassung geladen (Netz zuerst),
+  offline kommt sie aus dem Cache. Nach jeder Änderung VERSION erhöhen.
 */
-var VERSION = 'training-v25';
+var VERSION = 'training-v26';
 var DATEIEN = [
   './',
   './index.html',
@@ -17,8 +17,9 @@ var DATEIEN = [
 
 self.addEventListener('install', function (ev) {
   ev.waitUntil(
-    caches.open(VERSION).then(function (c) { return c.addAll(DATEIEN); })
-      .then(function () { return self.skipWaiting(); })
+    caches.open(VERSION).then(function (c) {
+      return c.addAll(DATEIEN.map(function (d) { return new Request(d, { cache: 'reload' }); }));
+    }).then(function () { return self.skipWaiting(); })
   );
 });
 
@@ -37,16 +38,17 @@ self.addEventListener('fetch', function (ev) {
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
   if (url.pathname.indexOf('/api/') >= 0) return; // Daten nie aus dem Cache
 
+  // Netz zuerst (ohne Browser-Cache), damit Updates sofort ankommen
   ev.respondWith(
-    caches.match(req, { ignoreSearch: true }).then(function (treffer) {
-      if (treffer) return treffer;
-      return fetch(req).then(function (antwort) {
-        if (antwort && antwort.ok && antwort.type === 'basic') {
-          var kopie = antwort.clone();
-          caches.open(VERSION).then(function (c) { c.put(req, kopie); });
-        }
-        return antwort;
-      }).catch(function () {
+    fetch(req, { cache: 'no-store' }).then(function (antwort) {
+      if (antwort && antwort.ok && antwort.type === 'basic') {
+        var kopie = antwort.clone();
+        caches.open(VERSION).then(function (c) { c.put(req, kopie); });
+      }
+      return antwort;
+    }).catch(function () {
+      return caches.match(req, { ignoreSearch: true }).then(function (treffer) {
+        if (treffer) return treffer;
         if (req.mode === 'navigate') return caches.match('./index.html');
         return Response.error();
       });

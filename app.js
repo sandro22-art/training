@@ -2097,95 +2097,128 @@ function kraftSpeichern(ev) {
       'Meine Frage: ' + frageText;
   }
 
-  function kopieren(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return kopierenErsatz(text); });
-    }
-    return Promise.resolve(kopierenErsatz(text));
-  }
-
-  function kopierenErsatz(text) {
-    var ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
+// Kopieren im Tippen: erst die Zwischenablage-Schnittstelle, sonst Markieren und Kopieren
+function kopierenErsatz(text) {
+  var ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.top = '0';
+  ta.style.left = '0';
+  ta.style.width = '1px';
+  ta.style.height = '1px';
+  ta.style.opacity = '0';
+  ta.style.fontSize = '16px'; // verhindert Zoom auf dem iPhone
+  document.body.appendChild(ta);
+  var ok = false;
+  try {
+    ta.focus();
     ta.select();
     ta.setSelectionRange(0, text.length);
-    var ok = false;
-    try { ok = document.execCommand('copy'); } catch (e) {}
-    document.body.removeChild(ta);
-    return ok;
-  }
+    ok = document.execCommand('copy');
+  } catch (e) {}
+  document.body.removeChild(ta);
+  return ok;
+}
 
-  // Muss direkt im Tippen laufen (Zwischenablage und Öffnen brauchen das)
-  function inClaudeFragen(frageText, planWunsch) {
-    frageText = String(frageText || '').trim() || (planWunsch ? 'Bitte erstelle mir den Plan.' : 'Wie läuft mein Training?');
-    var text = uebergabeText(frageText, planWunsch);
-    var box = $('#uebergabe-status');
-    // Synchroner Ersatz zuerst, damit iOS das Kopieren im Tippen erlaubt
-    var sofort = kopierenErsatz(text);
-    box.hidden = false;
-    $('#uebergabe-text').textContent = sofort
-      ? 'Kopiert. In Claude ins Eingabefeld tippen, "Einfügen" wählen und senden. Antworten kannst du dort auch sprechen.'
-      : 'Wird kopiert …';
-    kopieren(text).then(function (ok) {
-      if (!ok && !sofort) $('#uebergabe-text').textContent = 'Kopieren hat nicht geklappt. Bitte noch einmal tippen.';
-      else if (!sofort) $('#uebergabe-text').textContent = 'Kopiert. In Claude ins Eingabefeld tippen, "Einfügen" wählen und senden. Antworten kannst du dort auch sprechen.';
-    });
-    var fenster = null;
-    try { fenster = window.open(CLAUDE_NEU, '_blank'); } catch (e) {}
-    if (!fenster) toast('Kopiert. Tippe auf "Claude öffnen".');
+function kopieren(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+    // writeText direkt im Tippen starten (iPhone verlangt das)
+    var p = navigator.clipboard.writeText(text);
+    return p.then(function () { return true; }, function () { return kopierenErsatz(text); });
   }
+  return Promise.resolve(kopierenErsatz(text));
+}
+
+var letzteUebergabe = '';
+
+// Muss direkt im Tippen laufen
+function inClaudeFragen(frageText, planWunsch) {
+  frageText = String(frageText || '').trim() || (planWunsch ? 'Bitte erstelle mir den Plan.' : 'Wie läuft mein Training?');
+  var text = uebergabeText(frageText, planWunsch);
+  letzteUebergabe = text;
+  var box = $('#uebergabe-status');
+  box.hidden = false;
+  $('#uebergabe-manuell').hidden = true;
+  $('#uebergabe-text').textContent = 'Wird kopiert …';
+  kopieren(text).then(function (ok) {
+    if (ok) {
+      $('#uebergabe-text').textContent = planWunsch
+        ? 'Kopiert. Jetzt in die Claude-App wechseln, neuen Chat öffnen, ins Feld tippen, "Einfügen" und senden. Wenn der Plan da ist: Antwort kopieren und hier unter Wochenplan einfügen.'
+        : 'Kopiert. Jetzt in die Claude-App wechseln, neuen Chat öffnen, ins Feld tippen, "Einfügen" und senden. Danach kannst du dort normal weiterschreiben oder sprechen.';
+      toast('Kopiert. Jetzt in Claude einfügen');
+    } else {
+      // Kopieren ging nicht: Text zeigen, damit man ihn selbst kopieren kann
+      $('#uebergabe-text').textContent = 'Automatisches Kopieren ging nicht. Tippe auf "Alles markieren" und dann auf "Kopieren".';
+      var feld = $('#uebergabe-feld');
+      feld.value = text;
+      $('#uebergabe-manuell').hidden = false;
+    }
+    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+}
 
   function planAusText(roh) {
     var t = String(roh || '');
+    // Codeblock bevorzugen, falls vorhanden
+    var block = t.match(/```(?:json)?\s*([\s\S]*?)```/);
+    if (block && block[1].indexOf('{') >= 0) t = block[1];
     var a = t.indexOf('{'), b = t.lastIndexOf('}');
     if (a < 0 || b <= a) return 0;
-    var p;
-    try { p = JSON.parse(t.slice(a, b + 1)); } catch (e) { return 0; }
+    var roh2 = t.slice(a, b + 1), p;
+    try { p = JSON.parse(roh2); } catch (e) {
+      // Manche Tastaturen machen aus " typografische Anführungszeichen
+      try { p = JSON.parse(roh2.replace(/[“”„]/g, '"')); } catch (e2) { return 0; }
+    }
+    if (!p || typeof p !== 'object') return 0;
     if (Array.isArray(p)) p = { tage: p };
     return planUebernehmen(p, true);
   }
 
-  function planEinfuegenErgebnis(n) {
-    var s = $('#plan-status');
-    s.hidden = false;
-    s.classList.toggle('fehler', !n);
-    s.textContent = n
-      ? 'Plan übernommen: ' + n + (n === 1 ? ' Tag' : ' Tage') + '. Er steht jetzt in deiner Wochenübersicht.'
-      : 'In der Zwischenablage war kein Plan. Kopiere in Claude die ganze Antwort oder den Codeblock und tippe dann noch einmal.';
-    if (n) { $('#plan-einfuegen-feld').value = ''; $('#plan-einfuegen-bereich').hidden = true; toast('Plan übernommen'); }
-  }
+function planEinfuegenErgebnis(n, still) {
+  var s = $('#plan-einfuegen-status');
+  if (!n && still) { s.hidden = true; return; }
+  s.hidden = false;
+  s.classList.toggle('fehler', !n);
+  s.textContent = n
+    ? 'Plan übernommen: ' + n + (n === 1 ? ' Tag' : ' Tage') + '. Er steht jetzt in deiner Wochenübersicht.'
+    : 'Darin ist kein Plan zu finden. Kopiere in Claude die ganze Antwort mit dem Codeblock und füge sie noch einmal ein.';
+  if (n) { $('#plan-einfuegen-feld').value = ''; toast('Plan übernommen'); }
+}
 
-  function uebergabeVerbinden() {
-    $('#plan-einfuegen').addEventListener('click', function () {
-      var bereich = $('#plan-einfuegen-bereich');
-      if (navigator.clipboard && navigator.clipboard.readText) {
-        navigator.clipboard.readText().then(function (t) {
-          var n = planAusText(t);
-          if (n) planEinfuegenErgebnis(n);
-          else { bereich.hidden = false; planEinfuegenErgebnis(0); }
-        }, function () { bereich.hidden = false; $('#plan-einfuegen-feld').focus(); });
-      } else {
-        bereich.hidden = false;
-        $('#plan-einfuegen-feld').focus();
-      }
-    });
-    $('#plan-einfuegen-los').addEventListener('click', function () {
-      planEinfuegenErgebnis(planAusText($('#plan-einfuegen-feld').value));
-    });
-  }
+function uebergabeVerbinden() {
+  var feld = $('#plan-einfuegen-feld');
+  // Beim Einfügen sofort prüfen
+  feld.addEventListener('input', function () {
+    var n = planAusText(feld.value);
+    if (n) planEinfuegenErgebnis(n);
+    else planEinfuegenErgebnis(0, true);
+  });
+  $('#plan-einfuegen-los').addEventListener('click', function () {
+    planEinfuegenErgebnis(planAusText(feld.value));
+  });
+  $('#uebergabe-markieren').addEventListener('click', function () {
+    var ta = $('#uebergabe-feld');
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    if (ok) { toast('Kopiert. Jetzt in Claude einfügen'); $('#uebergabe-text').textContent = 'Kopiert. Jetzt in die Claude-App wechseln, ins Feld tippen, "Einfügen" und senden.'; }
+  });
+  $('#uebergabe-nochmal').addEventListener('click', function () {
+    if (!letzteUebergabe) return;
+    kopieren(letzteUebergabe).then(function (ok) { toast(ok ? 'Noch einmal kopiert' : 'Kopieren ging nicht'); });
+  });
+}
 
-  function zeichneUebergabe() {
-    var an = coachUebergabe();
-    $('#uebergabe-hinweis').hidden = !an;
-    $('#plan-einfuegen').hidden = !an;
-    if (!an) { $('#uebergabe-status').hidden = true; $('#plan-einfuegen-bereich').hidden = true; }
-    $('#frage-senden').textContent = an ? 'In Claude fragen' : 'Fragen';
-    $('#plan-erstellen').textContent = an ? 'Plan in Claude erstellen lassen' : (coach.plan ? 'Neuen Plan für die nächsten 7 Tage erstellen' : 'Plan für die nächsten 7 Tage erstellen');
-  }
+function zeichneUebergabe() {
+  var an = coachUebergabe();
+  $('#uebergabe-hinweis').hidden = !an;
+  $('#plan-einfuegen-bereich').hidden = !an;
+  if (!an) $('#uebergabe-status').hidden = true;
+  $('#frage-senden').textContent = an ? 'In Claude fragen' : 'Fragen';
+  $('#plan-erstellen').textContent = an ? 'Plan in Claude erstellen lassen' : (coach.plan ? 'Neuen Plan für die nächsten 7 Tage erstellen' : 'Plan für die nächsten 7 Tage erstellen');
+}
 
   function planErstellen() {
     if (coachUebergabe()) { inClaudeFragen('', true); return; }
@@ -4131,7 +4164,14 @@ $('#kraft-entwurf-liste').addEventListener('click', function (ev) {
 
     if ('serviceWorker' in navigator &&
       (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      navigator.serviceWorker.register('sw.js').catch(function () {});
+      var hatteSteuerung = !!navigator.serviceWorker.controller, neuGeladen = false;
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        // Neue Fassung aktiv: einmal neu laden, damit sie sofort gilt
+        if (hatteSteuerung && !neuGeladen) { neuGeladen = true; location.reload(); }
+      });
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (r) {
+        document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') r.update().catch(function () {}); });
+      }).catch(function () {});
     }
   }
 
