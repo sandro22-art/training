@@ -2073,7 +2073,122 @@ function kraftSpeichern(ev) {
 
   /* ---------- Wochenplan ---------- */
 
+  /* ---------- Coach über die Claude-App (ohne Schlüssel, ohne Credits) ----------
+     Die App kopiert Regeln, Trainingsdaten und Frage in die Zwischenablage
+     und öffnet Claude. Die Antwort läuft über das Claude-Abo. Einen Plan
+     gibt Claude als JSON-Block aus; den holt "Plan aus Claude übernehmen"
+     aus der Zwischenablage zurück. */
+
+  var CLAUDE_NEU = 'https://claude.ai/new';
+
+  function coachUebergabe() { return !IM_CLAUDE && !coach.sample; }
+
+  function uebergabeText(frageText, planWunsch) {
+    var von = heute(), bis = datumText(plusTage(textDatum(von), 6));
+    var planFormat = '{"fokus":"ein Satz","hinweis":"ein Satz","tage":[{"datum":"JJJJ-MM-TT","art":"lauf|kraft|kombi|ruhe","titel":"kurz, z. B. Locker oder Push","details":"1 bis 2 Sätze mit Distanz, Pace oder Übungen","km":6,"uebungen":[{"name":"Bankdrücken","saetze":3,"wdh":8,"gewicht":62.5}]}]}';
+    return 'Du bist mein Coach. ' + COACH_REGELN + '\n\n' +
+      'Heute ist ' + von + '.' +
+      (planWunsch
+        ? ' Erstelle einen Hybrid-Trainingsplan für die 7 Tage von ' + von + ' bis ' + bis + ', passend zu meinen verfügbaren Lauf- und Krafttagen. Tage mit "vom Sportler festgelegt" übernimmst du unverändert.'
+        : '') +
+      ' Wenn du mir einen Plan oder eine Planänderung vorschlägst, schreib zuerst kurz, was du vorschlägst, und gib am Ende einen Codeblock mit dem Plan als JSON in genau diesem Format aus (nur die betroffenen Tage, "uebungen" nur bei kraft und kombi, "gewicht" null wenn unbekannt, 0 ohne Zusatzgewicht, "km" Zahl oder null):\n' + planFormat + '\n' +
+      'Ich übernehme den Plan dann mit einem Tipp in meine Trainings-App.\n\n' +
+      'Meine Trainingsdaten:\n' + coachKontext() + '\n\n' +
+      'Meine Frage: ' + frageText;
+  }
+
+  function kopieren(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return kopierenErsatz(text); });
+    }
+    return Promise.resolve(kopierenErsatz(text));
+  }
+
+  function kopierenErsatz(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  // Muss direkt im Tippen laufen (Zwischenablage und Öffnen brauchen das)
+  function inClaudeFragen(frageText, planWunsch) {
+    frageText = String(frageText || '').trim() || (planWunsch ? 'Bitte erstelle mir den Plan.' : 'Wie läuft mein Training?');
+    var text = uebergabeText(frageText, planWunsch);
+    var box = $('#uebergabe-status');
+    // Synchroner Ersatz zuerst, damit iOS das Kopieren im Tippen erlaubt
+    var sofort = kopierenErsatz(text);
+    box.hidden = false;
+    $('#uebergabe-text').textContent = sofort
+      ? 'Kopiert. In Claude ins Eingabefeld tippen, "Einfügen" wählen und senden. Antworten kannst du dort auch sprechen.'
+      : 'Wird kopiert …';
+    kopieren(text).then(function (ok) {
+      if (!ok && !sofort) $('#uebergabe-text').textContent = 'Kopieren hat nicht geklappt. Bitte noch einmal tippen.';
+      else if (!sofort) $('#uebergabe-text').textContent = 'Kopiert. In Claude ins Eingabefeld tippen, "Einfügen" wählen und senden. Antworten kannst du dort auch sprechen.';
+    });
+    var fenster = null;
+    try { fenster = window.open(CLAUDE_NEU, '_blank'); } catch (e) {}
+    if (!fenster) toast('Kopiert. Tippe auf "Claude öffnen".');
+  }
+
+  function planAusText(roh) {
+    var t = String(roh || '');
+    var a = t.indexOf('{'), b = t.lastIndexOf('}');
+    if (a < 0 || b <= a) return 0;
+    var p;
+    try { p = JSON.parse(t.slice(a, b + 1)); } catch (e) { return 0; }
+    if (Array.isArray(p)) p = { tage: p };
+    return planUebernehmen(p, true);
+  }
+
+  function planEinfuegenErgebnis(n) {
+    var s = $('#plan-status');
+    s.hidden = false;
+    s.classList.toggle('fehler', !n);
+    s.textContent = n
+      ? 'Plan übernommen: ' + n + (n === 1 ? ' Tag' : ' Tage') + '. Er steht jetzt in deiner Wochenübersicht.'
+      : 'In der Zwischenablage war kein Plan. Kopiere in Claude die ganze Antwort oder den Codeblock und tippe dann noch einmal.';
+    if (n) { $('#plan-einfuegen-feld').value = ''; $('#plan-einfuegen-bereich').hidden = true; toast('Plan übernommen'); }
+  }
+
+  function uebergabeVerbinden() {
+    $('#plan-einfuegen').addEventListener('click', function () {
+      var bereich = $('#plan-einfuegen-bereich');
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        navigator.clipboard.readText().then(function (t) {
+          var n = planAusText(t);
+          if (n) planEinfuegenErgebnis(n);
+          else { bereich.hidden = false; planEinfuegenErgebnis(0); }
+        }, function () { bereich.hidden = false; $('#plan-einfuegen-feld').focus(); });
+      } else {
+        bereich.hidden = false;
+        $('#plan-einfuegen-feld').focus();
+      }
+    });
+    $('#plan-einfuegen-los').addEventListener('click', function () {
+      planEinfuegenErgebnis(planAusText($('#plan-einfuegen-feld').value));
+    });
+  }
+
+  function zeichneUebergabe() {
+    var an = coachUebergabe();
+    $('#uebergabe-hinweis').hidden = !an;
+    $('#plan-einfuegen').hidden = !an;
+    if (!an) { $('#uebergabe-status').hidden = true; $('#plan-einfuegen-bereich').hidden = true; }
+    $('#frage-senden').textContent = an ? 'In Claude fragen' : 'Fragen';
+    $('#plan-erstellen').textContent = an ? 'Plan in Claude erstellen lassen' : (coach.plan ? 'Neuen Plan für die nächsten 7 Tage erstellen' : 'Plan für die nächsten 7 Tage erstellen');
+  }
+
   function planErstellen() {
+    if (coachUebergabe()) { inClaudeFragen('', true); return; }
     if (!coach.sample || coach.laeuft) return;
     var von = heute(), bis = datumText(plusTage(textDatum(von), 6));
     var prompt = COACH_REGELN + '\n\nErstelle einen Hybrid-Trainingsplan für die 7 Tage von ' + von + ' bis ' + bis +
@@ -2337,6 +2452,13 @@ function kraftSpeichern(ev) {
 
   function frageSenden(text, gesprochen) {
     text = String(text || '').trim();
+    if (coachUebergabe()) {
+      if (!text) return;
+      // Gesprochene Frage: ins Feld zurück, das Senden braucht ein Tippen
+      if (gesprochen) { $('#form-frage').elements.frage.value = text; toast('Tippe auf "In Claude fragen"'); return; }
+      inClaudeFragen(text, false);
+      return;
+    }
     if (!text || !coach.sample || coach.laeuft) return;
     vorlesenStoppen();
     coach.verlauf.push({ role: 'user', content: text });
@@ -2786,10 +2908,10 @@ function kraftSpeichern(ev) {
   }
 
   function zeichneCoach() {
-    var verfuegbar = IM_CLAUDE ? !coach.aus && !!(coach.sample || !coach.geprueft) : !!coach.sample;
+    var verfuegbar = IM_CLAUDE ? !coach.aus && !!(coach.sample || !coach.geprueft) : true;
     $('#coach-nicht').hidden = verfuegbar || !IM_CLAUDE;
-    $('#coach-einrichten').hidden = IM_CLAUDE || verfuegbar;
-    $('#schluessel-weg').hidden = IM_CLAUDE;
+    $('#coach-einrichten').hidden = IM_CLAUDE || !!coach.sample;
+    $('#schluessel-weg').hidden = IM_CLAUDE || !coach.sample;
     $('#coach-bereich').hidden = !verfuegbar;
     if (!verfuegbar) return;
     var beschreibung = zielBeschreibung(coach.ziel);
@@ -2806,6 +2928,7 @@ function kraftSpeichern(ev) {
       return '<button type="button" class="chip" data-frage="' + esc(q) + '"' + (coach.laeuft ? ' disabled' : '') + '>' + esc(q) + '</button>';
     }).join('');
     zeichnePlan();
+    zeichneUebergabe();
     zeichneChat();
   }
 
@@ -2817,6 +2940,7 @@ function kraftSpeichern(ev) {
     });
     $('#form-ziel').addEventListener('submit', zielSpeichern);
     $('#plan-erstellen').addEventListener('click', planErstellen);
+    uebergabeVerbinden();
     $('#coach-fragen').addEventListener('click', function (ev) {
       var b = ev.target.closest('[data-frage]');
       if (!b) return;

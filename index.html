@@ -333,22 +333,6 @@
 <!-- COACH -->
 <section id="tab-coach" class="tab" hidden>
   <p id="coach-nicht" class="leer" hidden>Der Coach ist hier gerade nicht verfügbar.</p>
-  <div id="coach-einrichten" class="karte" hidden>
-    <h2>Coach einrichten</h2>
-    <p class="hinweis-klein">Der Coach braucht einen eigenen Schlüssel von Anthropic (den Machern von Claude). Er bleibt nur auf diesem Gerät. Jede Frage kostet ein paar Cent von deinem Guthaben dort.</p>
-    <ol class="anleitung">
-      <li>Öffne console.anthropic.com und melde dich an.</li>
-      <li>Unter Billing etwas Guthaben aufladen, z. B. 5 Dollar.</li>
-      <li>Unter API Keys auf "Create Key" tippen und den Schlüssel kopieren.</li>
-      <li>Hier einfügen und speichern.</li>
-    </ol>
-    <form id="form-schluessel" novalidate autocomplete="off">
-      <label class="feld"><span>Schlüssel (beginnt mit sk-ant-)</span>
-        <input name="schluessel" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-      <p id="schluessel-fehler" class="fehler" hidden></p>
-      <button type="submit" class="knopf-haupt">Coach einrichten</button>
-    </form>
-  </div>
   <div id="coach-bereich">
     <div class="karte">
       <div class="karte-kopf">
@@ -397,6 +381,12 @@
       </div>
       <div id="plan"></div>
       <button type="button" id="plan-erstellen" class="knopf-haupt">Plan für die nächsten 7 Tage erstellen</button>
+      <button type="button" id="plan-einfuegen" class="knopf-zweit" hidden>Plan aus Claude übernehmen</button>
+      <div id="plan-einfuegen-bereich" hidden>
+        <p class="hinweis-klein">Kopiere in Claude die Antwort mit dem Plan und füge sie hier ein:</p>
+        <textarea id="plan-einfuegen-feld" class="textfeld" rows="4" aria-label="Antwort aus Claude" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+        <button type="button" id="plan-einfuegen-los" class="knopf-haupt">Plan übernehmen</button>
+      </div>
       <p id="plan-status" class="hinweis-klein" hidden></p>
     </div>
 
@@ -404,7 +394,12 @@
       <div class="karte-kopf">
         <h2>Frag deinen Coach</h2>
       </div>
+      <p id="uebergabe-hinweis" class="hinweis-klein" hidden>Der Coach läuft über deine Claude-App, ohne Zusatzkosten. Die App kopiert deine Frage zusammen mit deinen Trainingsdaten und öffnet Claude. Dort einfügen, senden und gern weiter sprechen. Schlägt Claude einen Plan vor, kopiere die Antwort und tippe oben auf "Plan aus Claude übernehmen".</p>
       <div id="coach-fragen" class="chips"></div>
+      <div id="uebergabe-status" class="uebergabe" hidden>
+        <p id="uebergabe-text"></p>
+        <a id="claude-oeffnen" class="knopf-zweit" href="https://claude.ai/new" target="_blank" rel="noopener">Claude öffnen</a>
+      </div>
       <div id="chat" class="chat" aria-live="polite" hidden></div>
       <form id="form-frage" class="frage-zeile" novalidate autocomplete="off">
         <textarea name="frage" rows="2" maxlength="1000" aria-label="Deine Frage an den Coach" placeholder="z. B. Wie schnell soll ich meine langen Läufe laufen?"></textarea>
@@ -424,6 +419,22 @@
       <p class="hinweis-klein">Der Coach ist Claude und kennt alle deine Einträge. Seine Pläne sind Vorschläge: Mit „Ändern“ bestimmst du selbst. Jede Anfrage zählt zu deiner Claude-Nutzung. Kein Ersatz für ärztlichen Rat: Bei Schmerzen pausieren und abklären lassen.</p>
     </div>
   </div>
+  <details id="coach-einrichten" class="karte coach-alternative" hidden>
+    <summary>Alternativ: Coach direkt in der App (mit kostenpflichtigem Schlüssel)</summary>
+    <p class="hinweis-klein">Der Coach braucht einen eigenen Schlüssel von Anthropic (den Machern von Claude). Er bleibt nur auf diesem Gerät. Jede Frage kostet ein paar Cent von deinem Guthaben dort.</p>
+    <ol class="anleitung">
+      <li>Öffne console.anthropic.com und melde dich an.</li>
+      <li>Unter Billing etwas Guthaben aufladen, z. B. 5 Dollar.</li>
+      <li>Unter API Keys auf "Create Key" tippen und den Schlüssel kopieren.</li>
+      <li>Hier einfügen und speichern.</li>
+    </ol>
+    <form id="form-schluessel" novalidate autocomplete="off">
+      <label class="feld"><span>Schlüssel (beginnt mit sk-ant-)</span>
+        <input name="schluessel" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <p id="schluessel-fehler" class="fehler" hidden></p>
+      <button type="submit" class="knopf-haupt">Coach einrichten</button>
+    </form>
+  </details>
 </section>
 
 <!-- EINSTELLUNGEN -->

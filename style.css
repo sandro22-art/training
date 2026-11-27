@@ -961,3 +961,10 @@ button.tag { width: 100%; background: transparent; color: inherit; font: inherit
 .entwurf-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .entwurf-text .zahl { font-size: 0.9rem; opacity: 0.8; }
 .plus-knopf { margin-bottom: 0.5rem; }
+
+/* Coach über die Claude-App */
+.uebergabe { margin: 0.6rem 0; padding: 0.6rem 0.75rem; border-radius: 12px; border: 1px solid var(--linie); }
+.uebergabe p { margin: 0 0 0.5rem; }
+a.knopf-zweit { display: block; text-align: center; text-decoration: none; }
+#plan-einfuegen, #plan-einfuegen-bereich { margin-top: 0.6rem; }
+.coach-alternative summary { cursor: pointer; font-weight: 600; }
